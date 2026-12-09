@@ -2238,6 +2238,8 @@ function renderSettings() {
   const s = state.settings;
   if (!s) return;
   const f = $("settingsForm");
+  document.documentElement.dataset.theme = s.theme;
+  f.elements.theme.value = s.theme;
   $("setDir").textContent = s.downloadDir;
   $("setDir").title = s.downloadDir;
   $("welcomeDir").textContent = s.downloadDir;
@@ -2705,6 +2707,15 @@ function wire() {
     showExtensionStep("settings");
   };
   const form = $("settingsForm");
+  for (const input of form.elements.theme) {
+    input.addEventListener("change", async () => {
+      try {
+        await saveSetting({ theme: input.value });
+      } catch {
+        renderSettings();
+      }
+    });
+  }
   for (const name of ["organize", "subtitleFiles", "allNetworks", "limitOn", "confirm", "warnDuplicates", "showOnStart", "closeToTray", "openAtLogin", "notify"]) {
     form.elements[name].addEventListener("change", (e) => saveSetting({ [name]: e.target.checked }));
   }

@@ -22,10 +22,12 @@ const DEFAULTS = {
   warnDuplicates: true, // say so when a link was downloaded before, and ask even with confirm off
   onboarded: false, // the first run asks where to save downloads
   extensionSetup: false, // the Chrome extension step was shown once (also to people updating from 2.0)
+  theme: "original",
 };
 
 const LIMITS = { connections: [1, 32], maxActive: [1, 10], speedLimit: [1024, 1024 ** 4] };
 const LIST_MAX = 20; // entries kept in a list setting
+const THEMES = new Set(["original", "ice", "rose"]);
 
 class Settings extends EventEmitter {
   constructor(dir) {
@@ -40,6 +42,7 @@ class Settings extends EventEmitter {
       for (const k of Object.keys(saved || {})) if (typeof DEFAULTS[k] === "string" && !String(saved[k] ?? "").trim()) delete saved[k];
     } catch {}
     this.values = { ...DEFAULTS, ...saved };
+    if (!THEMES.has(this.values.theme)) this.values.theme = DEFAULTS.theme;
   }
 
   get() {
@@ -50,7 +53,9 @@ class Settings extends EventEmitter {
     const next = { ...this.values };
     for (const [k, v] of Object.entries(patch || {})) {
       if (!(k in DEFAULTS)) continue;
-      if (typeof DEFAULTS[k] === "boolean") next[k] = !!v;
+      if (k === "theme") {
+        if (THEMES.has(v)) next.theme = v;
+      } else if (typeof DEFAULTS[k] === "boolean") next[k] = !!v;
       else if (typeof DEFAULTS[k] === "number") {
         const [lo, hi] = LIMITS[k];
         const n = Math.round(Number(v));
@@ -60,9 +65,9 @@ class Settings extends EventEmitter {
         if (Array.isArray(v)) next[k] = v.filter((x) => typeof x === "string").slice(-LIST_MAX);
       } else if (typeof v === "string" && v.trim()) next[k] = v.trim();
     }
-    this.values = next;
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     fs.writeFileSync(this.file, JSON.stringify(next, null, 2));
+    this.values = next;
     this.emit("change", next);
     return next;
   }
