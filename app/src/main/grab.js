@@ -17,26 +17,50 @@ const TYPE_OF = new Map(TYPES.flatMap(([id, , exts]) => exts.split(" ").map((x) 
 // Links to these are web pages, not files.
 const PAGES = new Set("html htm shtml xhtml php asp aspx jsp cgi pl cfm".split(" "));
 
-// The name and type of a link to a file, or null for a page, a link with no file name, or another scheme.
-function classify(raw) {
+const HTTP_START = /^https?:\/\//i;
+
+// Internal helper returning host alongside classified fields to avoid parsing URL twice in parseGrab.
+function classifyParsed(raw) {
+  if (typeof raw !== "string" || !HTTP_START.test(raw)) return null;
   let u;
   try {
     u = new URL(raw);
   } catch {
     return null;
   }
-  if (!/^https?:$/.test(u.protocol)) return null;
+  if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+  const pn = u.pathname;
+  const slash = pn.lastIndexOf("/");
+  const seg = slash >= 0 ? pn.slice(slash + 1) : pn;
+  if (!seg || seg.indexOf(".") < 0) return null;
   let name;
-  try {
-    name = decodeURIComponent(u.pathname.split("/").pop() || "");
-  } catch {
-    name = u.pathname.split("/").pop() || "";
+  if (seg.includes("%")) {
+    try {
+      name = decodeURIComponent(seg);
+    } catch {
+      name = seg;
+    }
+  } else {
+    name = seg;
   }
   const ext = path.extname(name).slice(1).toLowerCase();
   // An extension has a letter in it, so "/v1.2" is not a file.
   if (!ext || ext.length > 8 || !/[a-z]/.test(ext) || !/^[a-z0-9]+$/.test(ext) || PAGES.has(ext)) return null;
   u.hash = "";
-  return { url: u.href, name, ext, type: TYPE_OF.get(ext) || "other" };
+  const hostname = u.hostname;
+  return {
+    url: u.href,
+    name,
+    ext,
+    type: TYPE_OF.get(ext) || "other",
+    host: hostname.startsWith("www.") ? hostname.slice(4) : hostname,
+  };
+}
+
+// The name and type of a link to a file, or null for a page, a link with no file name, or another scheme.
+function classify(raw) {
+  const c = classifyParsed(raw);
+  return c ? { url: c.url, name: c.name, ext: c.ext, type: c.type } : null;
 }
 
 // page: { url, title }, links: [{ url, text }] as the extension collected them, in page order.
@@ -44,21 +68,30 @@ function classify(raw) {
 function parseGrab(page, links) {
   const seen = new Set();
   const entries = [];
-  for (const l of Array.isArray(links) ? links : []) {
-    if (entries.length >= MAX_LINKS) break;
-    const c = classify(String(l?.url || ""));
-    if (!c || seen.has(c.url)) continue;
-    seen.add(c.url);
-    const text = String(l.text || "").replace(/\s+/g, " ").trim().slice(0, 200);
-    entries.push({ id: String(entries.length), ...c, text: text && text !== c.name ? text : "", host: new URL(c.url).hostname.replace(/^www\./, "") });
+  const counts = { archive: 0, program: 0, document: 0, video: 0, audio: 0, image: 0, other: 0 };
+  if (Array.isArray(links)) {
+    for (let i = 0; i < links.length; i++) {
+      if (entries.length >= MAX_LINKS) break;
+      const l = links[i];
+      const c = classifyParsed(String(l?.url || ""));
+      if (!c || seen.has(c.url)) continue;
+      seen.add(c.url);
+      const text = String(l.text || "").replace(/\s+/g, " ").trim().slice(0, 200);
+      counts[c.type]++;
+      entries.push({ id: String(entries.length), url: c.url, name: c.name, ext: c.ext, type: c.type, text: text && text !== c.name ? text : "", host: c.host });
+    }
   }
   let site = "";
   try {
-    site = new URL(String(page?.url || "")).hostname.replace(/^www\./, "");
+    const h = new URL(String(page?.url || "")).hostname;
+    site = h.startsWith("www.") ? h.slice(4) : h;
   } catch {}
-  const types = TYPES.map(([id, label]) => ({ id, label })).concat({ id: "other", label: "Other" })
-    .map((t) => ({ ...t, count: entries.filter((e) => e.type === t.id).length }))
-    .filter((t) => t.count);
+  const types = [];
+  for (let i = 0; i < TYPES.length; i++) {
+    const [id, label] = TYPES[i];
+    if (counts[id]) types.push({ id, label, count: counts[id] });
+  }
+  if (counts.other) types.push({ id: "other", label: "Other", count: counts.other });
   return {
     id: crypto.randomUUID().replace(/-/g, "").slice(0, 12),
     title: String(page?.title || "").trim().slice(0, 200) || site || "This page",

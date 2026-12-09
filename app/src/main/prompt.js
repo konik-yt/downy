@@ -6,8 +6,8 @@
 const path = require("path");
 const crypto = require("crypto");
 const { BrowserWindow, screen, ipcMain, dialog } = require("electron");
-const { buildOptions, publicOptions, storyboard } = require("./formats");
-const { parseClip } = require("./clip");
+const { buildOptions, publicOptions, storyboard, isYoutubeUrl } = require("./formats");
+const { parseClip, estimate: clipEstimate } = require("./clip");
 const { readZip, zipView, chooseEntries } = require("./zip");
 const subtitles = require("./subtitles");
 const { fromApp } = require("./guard");
@@ -90,13 +90,18 @@ class Prompts {
     const { info } = await this.cache.get(url);
     const options = buildOptions(info);
     if (!options.some((o) => o.id === optionId)) throw new Error("That format is not available for this video");
+    const source = isYoutubeUrl(url) ? "youtube" : "video";
+    const title = info.title || url;
     const targets = {};
-    for (const o of options) targets[o.id] = this.manager.target(await this.manager.draftVideo(url, o.id));
+    for (const o of options) {
+      targets[o.id] = this.manager.target({ source, kind: o.kind, folder: o.folder, height: o.height || null, title });
+    }
     const list = subtitles.tracks(info);
+    const site = siteOf(url);
     return this.open({
-      kind: "video", url, site: siteOf(url),
+      kind: "video", url, site,
       view: {
-        kind: "video", title: info.title || url, thumbnail: info.thumbnail || "", site: siteOf(url), duration: info.duration || 0, storyboard: storyboard(info),
+        kind: "video", title, thumbnail: info.thumbnail || "", site, duration: info.duration || 0, storyboard: storyboard(info),
         options: publicOptions(options), optionId, targets,
         subtitles: subtitles.publicTracks(list),
         subtitlePick: subtitles.preselect(list, this.settings?.get().subtitleLangs),
@@ -111,13 +116,18 @@ class Prompts {
     const item = box.entries[0];
     if (box.entries.length !== 1 || box.collecting || item.kind !== "video") throw new Error("Only a single video can be trimmed");
     const { info } = await this.cache.get(item.url);
-    const clip = parseClip(raw, info.duration || 0);
+    const duration = info.duration || 0;
+    const clip = parseClip(raw, duration);
+    const source = isYoutubeUrl(item.url) ? "youtube" : "video";
+    const title = info.title || item.url;
+    const byId = new Map(buildOptions(info).map((o) => [o.id, o]));
     const targets = {};
     const sizes = {};
     for (const o of item.view.options) {
-      const draft = await this.manager.draftVideo(item.url, o.id, clip);
-      targets[o.id] = this.manager.target(draft);
-      sizes[o.id] = draft.expected;
+      const full = byId.get(o.id);
+      if (!full) throw new Error("That format is not available for this video");
+      targets[o.id] = this.manager.target({ source, kind: full.kind, folder: full.folder, height: full.height || null, title, clip });
+      sizes[o.id] = clipEstimate(full.size || 0, clip, duration);
     }
     return { clip, targets, sizes };
   }

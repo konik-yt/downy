@@ -7,34 +7,38 @@ const tools = require("./tools");
 
 const TTL = 60 * 60 * 1000; // stream URLs stay valid for several hours; one hour is safe.
 const YOUTUBE_HOSTS = /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com)$/i;
+const YOUTU_BE_HOST = /(^|\.)youtu\.be$/i;
+const YOUTUBE_COM_HOST = /(^|\.)youtube\.com$/i;
+const HTTP_START = /^https?:\/\//i;
+const CHILD_ENV = { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" };
 
-function isYoutubeUrl(url) {
-  if (typeof url !== "string") return false;
+function parseHttpUrl(url) {
+  if (typeof url !== "string" || !HTTP_START.test(url)) return null;
   try {
     const u = new URL(url);
-    return (u.protocol === "https:" || u.protocol === "http:") && YOUTUBE_HOSTS.test(u.hostname);
+    return u.protocol === "https:" || u.protocol === "http:" ? u : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+function isYoutubeUrl(url) {
+  const u = parseHttpUrl(url);
+  return !!u && YOUTUBE_HOSTS.test(u.hostname);
 }
 
 // Video pages on any site go to yt-dlp, which says whether it knows the site.
 function isHttpUrl(url) {
-  if (typeof url !== "string") return false;
-  try {
-    return /^https?:$/.test(new URL(url).protocol);
-  } catch {
-    return false;
-  }
+  return !!parseHttpUrl(url);
 }
 
 // The id of a link to one video: /watch?v=, youtu.be/<id>, /shorts/<id> or /live/<id>. Empty for anything else.
 function singleVideoId(url) {
-  if (!isYoutubeUrl(url)) return "";
-  const u = new URL(url);
+  const u = parseHttpUrl(url);
+  if (!u || !YOUTUBE_HOSTS.test(u.hostname)) return "";
   const parts = u.pathname.split("/").filter(Boolean);
   let id = "";
-  if (/(^|\.)youtu\.be$/i.test(u.hostname)) id = parts[0] || "";
+  if (YOUTU_BE_HOST.test(u.hostname)) id = parts[0] || "";
   else if (parts[0] === "watch") id = u.searchParams.get("v") || "";
   else if (parts[0] === "shorts" || parts[0] === "live") id = parts[1] || "";
   return /^[\w-]+$/.test(id) ? id : "";
@@ -47,15 +51,15 @@ const CHANNEL_TABS = new Set(["videos", "shorts", "streams"]);
 // The canonical link to a playlist or to one listable tab of a channel, or null when the link names neither.
 // A link to a video inside a playlist also names the playlist.
 function playlistUrl(url) {
-  if (!isYoutubeUrl(url)) return null;
-  const u = new URL(url);
+  const u = parseHttpUrl(url);
+  if (!u || !YOUTUBE_HOSTS.test(u.hostname)) return null;
   const list = u.searchParams.get("list");
   if (list && /^[\w-]+$/.test(list)) return `https://www.youtube.com/playlist?list=${list}`;
-  if (!/(^|\.)youtube\.com$/i.test(u.hostname)) return null;
+  if (!YOUTUBE_COM_HOST.test(u.hostname)) return null;
   const parts = u.pathname.split("/").filter(Boolean);
   let base;
   if (/^@[\w.%-]+$/.test(parts[0] || "")) base = parts.splice(0, 1);
-  else if (["channel", "c", "user"].includes(parts[0]) && /^[\w.%-]+$/.test(parts[1] || "")) base = parts.splice(0, 2);
+  else if ((parts[0] === "channel" || parts[0] === "c" || parts[0] === "user") && /^[\w.%-]+$/.test(parts[1] || "")) base = parts.splice(0, 2);
   else return null;
   if (parts.length > 1 || (parts.length && !CHANNEL_TABS.has(parts[0]))) return null;
   return `https://www.youtube.com/${base.join("/")}/${parts[0] || "videos"}`;
@@ -114,43 +118,45 @@ function humanSize(n) {
 }
 
 const fmtSize = (f) => Math.round(f.filesize || f.filesize_approx || 0);
-const isHttp = (f) => /^https?$/.test(f.protocol || "https");
+const isHttp = (f) => {
+  const p = f.protocol;
+  return !p || p === "https" || p === "http";
+};
 
-function pickAudio(formats) {
-  const audio = formats.filter(
-    (f) => f.vcodec === "none" && f.acodec && f.acodec !== "none" && f.ext === "m4a" && isHttp(f),
-  );
-  const fallback = formats.filter((f) => f.vcodec === "none" && f.acodec && f.acodec !== "none");
-  const pool = audio.length ? audio : fallback;
-  if (!pool.length) return null;
-  const key = (f) => {
-    const note = (f.format_note || "").toLowerCase();
-    return [
-      !String(f.format_id).includes("drc"),
-      note.includes("original") || note.includes("default"),
-      f.language_preference || 0,
-      isHttp(f),
-      f.abr || 0,
-    ];
+function audioScore(f) {
+  const note = (f.format_note || "").toLowerCase();
+  const notDrc = String(f.format_id).includes("drc") ? 0 : 1;
+  const orig = note.includes("original") || note.includes("default") ? 1 : 0;
+  const langPref = f.language_preference || 0;
+  const http = isHttp(f) ? 1 : 0;
+  const abr = f.abr || 0;
+  return { notDrc, orig, langPref, http, abr };
+}
+
+function betterAudio(a, b) {
+  if (a.notDrc !== b.notDrc) return a.notDrc > b.notDrc;
+  if (a.orig !== b.orig) return a.orig > b.orig;
+  if (a.langPref !== b.langPref) return a.langPref > b.langPref;
+  if (a.http !== b.http) return a.http > b.http;
+  return a.abr > b.abr;
+}
+
+function videoScore(f) {
+  return {
+    http: isHttp(f) ? 1 : 0,
+    avc: typeof f.vcodec === "string" && f.vcodec.startsWith("avc1") ? 1 : 0,
+    mp4: f.ext === "mp4" ? 1 : 0,
+    fps: f.fps || 0,
+    tbr: f.tbr || 0,
   };
-  return pool.reduce((best, f) => (cmp(key(f), key(best)) > 0 ? f : best));
 }
 
-function cmp(a, b) {
-  for (let i = 0; i < a.length; i++) {
-    const x = Number(a[i]), y = Number(b[i]);
-    if (x !== y) return x - y;
-  }
-  return 0;
-}
-
-function pickVideo(formats, height) {
-  const video = formats.filter(
-    (f) => f.height === height && f.vcodec && f.vcodec !== "none" && (!f.acodec || f.acodec === "none") && f.ext !== "mhtml",
-  );
-  if (!video.length) return null;
-  const key = (f) => [isHttp(f), String(f.vcodec || "").startsWith("avc1"), f.ext === "mp4", f.fps || 0, f.tbr || 0];
-  return video.reduce((best, f) => (cmp(key(f), key(best)) > 0 ? f : best));
+function betterVideo(a, b) {
+  if (a.http !== b.http) return a.http > b.http;
+  if (a.avc !== b.avc) return a.avc > b.avc;
+  if (a.mp4 !== b.mp4) return a.mp4 > b.mp4;
+  if (a.fps !== b.fps) return a.fps > b.fps;
+  return a.tbr > b.tbr;
 }
 
 function stream(role, f) {
@@ -179,31 +185,73 @@ const QUALITIES = Object.freeze([
   { id: "mp3", kind: "mp3", label: "MP3 audio only", folder: "MP3" },
 ].map((q) => Object.freeze(q)));
 
-const quality = (id) => QUALITIES.find((q) => q.id === id) || null;
+const QUALITY_MAP = new Map(QUALITIES.map((q) => [q.id, q]));
+const quality = (id) => QUALITY_MAP.get(id) || null;
 
 const publicQualities = () => QUALITIES.map(({ id, kind, label, folder }) => ({ id, kind, label, folder }));
 
 function buildOptions(info) {
   const formats = info.formats || [];
-  const audio = pickAudio(formats);
-  const options = [];
-  const heights = [...new Set(
-    formats.filter((f) => f.height && f.vcodec && f.vcodec !== "none" && f.ext !== "mhtml").map((f) => f.height),
-  )].sort((a, b) => b - a);
+  let bestM4a = null;
+  let bestM4aScore = null;
+  let bestFallbackAudio = null;
+  let bestFallbackScore = null;
+  const videoByH = new Map(); // height -> { f, score }
+  const combinedByH = new Map(); // height -> f (highest tbr)
+  const heightSet = new Set();
+  let hasAnyVideo = false;
 
-  for (const h of heights) {
-    let video = pickVideo(formats, h);
+  for (let i = 0; i < formats.length; i++) {
+    const f = formats[i];
+    const hasV = f.vcodec && f.vcodec !== "none";
+    const hasA = f.acodec && f.acodec !== "none";
+    if (f.vcodec !== "none") hasAnyVideo = true;
+    if (f.vcodec === "none" && hasA) {
+      const sc = audioScore(f);
+      if (f.ext === "m4a" && sc.http) {
+        if (!bestM4a || betterAudio(sc, bestM4aScore)) {
+          bestM4a = f;
+          bestM4aScore = sc;
+        }
+      }
+      if (!bestFallbackAudio || betterAudio(sc, bestFallbackScore)) {
+        bestFallbackAudio = f;
+        bestFallbackScore = sc;
+      }
+      continue;
+    }
+    if (f.height && hasV && f.ext !== "mhtml") {
+      const h = f.height;
+      heightSet.add(h);
+      if (!hasA) {
+        const sc = videoScore(f);
+        const cur = videoByH.get(h);
+        if (!cur || betterVideo(sc, cur.score)) videoByH.set(h, { f, score: sc });
+      } else {
+        const cur = combinedByH.get(h);
+        if (!cur || (f.tbr || 0) > (cur.tbr || 0)) combinedByH.set(h, f);
+      }
+    }
+  }
+
+  const audio = bestM4a || bestFallbackAudio;
+  const audioStream = audio ? stream("audio", audio) : null;
+  const heights = [...heightSet].sort((a, b) => b - a);
+  const options = [];
+
+  for (let i = 0; i < heights.length; i++) {
+    const h = heights[i];
+    let video = videoByH.get(h)?.f || null;
     let streams;
     if (video && audio) {
-      streams = [stream("video", video), stream("audio", audio)];
+      streams = [stream("video", video), { ...audioStream }];
     } else {
       // Old videos may only have a combined stream at this height.
-      const combined = formats.filter((f) => f.height === h && f.acodec && f.acodec !== "none" && f.vcodec && f.vcodec !== "none");
-      if (!combined.length) continue;
-      video = combined.reduce((best, f) => ((f.tbr || 0) > (best.tbr || 0) ? f : best));
+      video = combinedByH.get(h) || null;
+      if (!video) continue;
       streams = [stream("combined", video)];
     }
-    const size = streams.reduce((s, x) => s + x.size, 0);
+    const size = streams.length === 2 ? streams[0].size + streams[1].size : streams[0].size;
     options.push({
       id: `v${h}`,
       kind: "video",
@@ -217,15 +265,16 @@ function buildOptions(info) {
   }
 
   // Some sites list formats without a height. yt-dlp picks the best one itself.
-  if (!options.length && formats.some((f) => f.vcodec !== "none")) {
+  if (!options.length && hasAnyVideo) {
     options.push({ id: "best", kind: "video", label: "MP4 file, best quality", folder: "Best", height: null, size: 0, sizeText: "", streams: [], selector: "bv*+ba/b" });
   }
 
   if (audio) {
-    const size = fmtSize(audio);
+    const size = audioStream.size;
+    const sizeText = humanSize(size);
     for (const id of ["m4a", "mp3"]) {
-      const { kind, label, folder } = quality(id);
-      options.push({ id, kind, label, folder, size, sizeText: humanSize(size), streams: [stream("audio", audio)] });
+      const { kind, label, folder } = QUALITY_MAP.get(id);
+      options.push({ id, kind, label, folder, size, sizeText, streams: [{ ...audioStream }] });
     }
   }
   return options;
@@ -281,11 +330,11 @@ class InfoCache {
     const hit = this.entries.get(key);
     if (!fresh && hit && Date.now() - hit.at < TTL) return hit;
     if (this.pending.has(key)) return this.pending.get(key);
-    const job = this.extract(url, this.cookies.get(url), sourceAddress).then((info) => {
+    const job = this.extract(url, this.cookies.get(url), sourceAddress).then(async (info) => {
       // Named after the cache key, since the video id comes from the site and could hold "..\".
       const name = crypto.createHash("sha256").update(key).digest("hex").slice(0, 32);
       const file = path.join(this.dir, `${name}.info.json`);
-      fs.writeFileSync(file, JSON.stringify(info));
+      await fs.promises.writeFile(file, JSON.stringify(info));
       const entry = { at: Date.now(), info, file };
       this.entries.set(key, entry);
       return entry;
@@ -347,7 +396,7 @@ class InfoCache {
     args.push("--", url);
     const done = () => jar && fs.rm(jar, { force: true }, () => {});
     return new Promise((resolve, reject) => {
-      execFile(bin, args, { windowsHide: true, maxBuffer: 256 * 1024 * 1024, timeout: flat ? 300000 : 120000, env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" } },
+      execFile(bin, args, { windowsHide: true, maxBuffer: 256 * 1024 * 1024, timeout: flat ? 300000 : 120000, env: CHILD_ENV },
         (err, stdout, stderr) => {
           done();
           if (err) {

@@ -57,6 +57,7 @@ function pickFile(files) {
 
 // YouTube makes every machine translation by adding tlang to the link of the original captions.
 function translated(url) {
+  if (typeof url !== "string" || !url.includes("tlang")) return false;
   try {
     return new URL(url).searchParams.has("tlang");
   } catch {
@@ -69,16 +70,39 @@ const byName = (a, b) => a.name.localeCompare(b.name, "en");
 // The tracks of a yt-dlp info dict that can be fetched, manual ones first, each group by name.
 // Machine translations are left out: YouTube offers about 160 of them for every video.
 function tracks(info) {
-  const make = (dict, auto) => Object.entries(dict || {}).flatMap(([key, files]) => {
-    const file = pickFile(files);
-    if (!file) return [];
-    const lang = key.replace(/-orig$/, "");
-    const name = file.name || key;
-    return [{ id: auto ? `auto:${lang}` : key, key, lang, name: auto ? name.replace(ORIGINAL, "") : name, auto, url: file.url, ext: file.ext }];
-  });
-  const hasOriginal = Object.keys(info?.automatic_captions || {}).some((k) => k.endsWith("-orig"));
-  const auto = make(info?.automatic_captions, true).filter((t) => (hasOriginal ? t.key.endsWith("-orig") : !translated(t.url)));
-  return [...make(info?.subtitles, false).sort(byName), ...auto.sort(byName)];
+  const manual = [];
+  const subs = info?.subtitles;
+  if (subs) {
+    for (const key in subs) {
+      const file = pickFile(subs[key]);
+      if (!file) continue;
+      const lang = key.endsWith("-orig") ? key.slice(0, -5) : key;
+      manual.push({ id: key, key, lang, name: file.name || key, auto: false, url: file.url, ext: file.ext });
+    }
+    if (manual.length > 1) manual.sort(byName);
+  }
+  const auto = [];
+  const autoCaps = info?.automatic_captions;
+  if (autoCaps) {
+    let hasOriginal = false;
+    for (const key in autoCaps) {
+      if (key.endsWith("-orig")) {
+        hasOriginal = true;
+        break;
+      }
+    }
+    for (const key in autoCaps) {
+      if (hasOriginal && !key.endsWith("-orig")) continue;
+      const file = pickFile(autoCaps[key]);
+      if (!file) continue;
+      if (!hasOriginal && translated(file.url)) continue;
+      const lang = key.endsWith("-orig") ? key.slice(0, -5) : key;
+      const name = file.name || key;
+      auto.push({ id: `auto:${lang}`, key, lang, name: name.replace(ORIGINAL, ""), auto: true, url: file.url, ext: file.ext });
+    }
+    if (auto.length > 1) auto.sort(byName);
+  }
+  return manual.length && auto.length ? manual.concat(auto) : manual.length ? manual : auto;
 }
 
 // What the windows get: no links, since they expire and the renderer has no use for them.
@@ -88,10 +112,26 @@ function publicTracks(list) {
 
 // The ids to tick for the languages remembered from earlier downloads. A human-made track wins over a generated one.
 function preselect(list, langs) {
+  if (!langs?.length || !list.length) return [];
+  const manualByLang = new Map();
+  const autoByLang = new Map();
+  for (let i = 0; i < list.length; i++) {
+    const t = list[i];
+    if (!t.auto) {
+      if (!manualByLang.has(t.lang)) manualByLang.set(t.lang, t.id);
+    } else if (!autoByLang.has(t.lang)) {
+      autoByLang.set(t.lang, t.id);
+    }
+  }
+  const seen = new Set();
   const ids = [];
-  for (const lang of langs || []) {
-    const t = list.find((x) => x.lang === lang && !x.auto) || list.find((x) => x.lang === lang && x.auto);
-    if (t && !ids.includes(t.id)) ids.push(t.id);
+  for (let i = 0; i < langs.length; i++) {
+    const lang = langs[i];
+    const id = manualByLang.get(lang) || autoByLang.get(lang);
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      ids.push(id);
+    }
   }
   return ids;
 }
@@ -99,9 +139,18 @@ function preselect(list, langs) {
 // The remembered languages after a download. A language this video does not offer stays,
 // so choosing German once still holds on the next video that has it.
 function remember(prev, list, pickedIds) {
-  const offered = new Set(list.map((t) => t.lang));
-  const picked = list.filter((t) => pickedIds.includes(t.id)).map((t) => t.lang);
-  return [...new Set([...(prev || []).filter((l) => !offered.has(l)), ...picked])];
+  const pickedSet = new Set(pickedIds);
+  const offered = new Set();
+  const picked = [];
+  for (let i = 0; i < list.length; i++) {
+    const t = list[i];
+    offered.add(t.lang);
+    if (pickedSet.has(t.id)) picked.push(t.lang);
+  }
+  const out = new Set();
+  for (const l of prev || []) if (!offered.has(l)) out.add(l);
+  for (const l of picked) out.add(l);
+  return [...out];
 }
 
 // What a track is called in a player's menu and in a message.

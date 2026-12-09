@@ -68,7 +68,7 @@ class Scheduler extends EventEmitter {
     const loaded = this._load(this.now());
     this.state = loaded.state;
     if (loaded.needsSave) this._save();
-    this._lastViewJson = JSON.stringify(this._view(this.now()));
+    this._lastView = this._view(this.now());
 
     this.tick();
 
@@ -118,9 +118,19 @@ class Scheduler extends EventEmitter {
 
   _emitIfChanged(t) {
     const view = this._view(t);
-    const json = JSON.stringify(view);
-    if (json !== this._lastViewJson) {
-      this._lastViewJson = json;
+    const prev = this._lastView;
+    const same = prev
+      && prev.start === view.start
+      && prev.stop === view.stop
+      && prev.repeat === view.repeat
+      && prev.after === view.after
+      && prev.next === view.next
+      && prev.running === view.running
+      && prev.until === view.until
+      && (prev.countdown === view.countdown
+        || (!!prev.countdown && !!view.countdown && prev.countdown.action === view.countdown.action && prev.countdown.at === view.countdown.at));
+    if (!same) {
+      this._lastView = view;
       this.emit("change", view);
     }
     return view;
@@ -174,17 +184,19 @@ class Scheduler extends EventEmitter {
   }
 
   _tick(t) {
-    const before = JSON.stringify(this.state);
+    let dirty = false;
 
     // Close an expired run before checking for a new start so a multi-day jump still opens the latest window.
     if (this.state.run && this.state.run.until !== null && t >= this.state.run.until) {
       this.manager.parkScheduled(this.state.repeat === "daily");
       this.state.run = null;
+      dirty = true;
     }
 
     const occ = lastAt(this.state.start, t);
     if (occ !== null && occ > this.state.handled) {
       this.state.handled = occ;
+      dirty = true;
       const until = this.state.stop ? nextAt(this.state.stop, occ) : null;
       if (!this.state.run && (until === null || t < until)) {
         this.state.run = { since: occ, until, ids: [] };
@@ -199,11 +211,13 @@ class Scheduler extends EventEmitter {
           if (!seen.has(id)) {
             seen.add(id);
             this.state.run.ids.push(id);
+            dirty = true;
           }
         }
       }
       if (!this.state.run.ids.length) {
         this.state.run = null;
+        dirty = true;
       }
     }
 
@@ -214,6 +228,7 @@ class Scheduler extends EventEmitter {
       if (!anyPending) {
         const finishedIds = this.state.run.ids;
         this.state.run = null;
+        dirty = true;
         if (this.state.after !== "nothing" && finishedIds.some((id) => this.manager.get(id)?.status === "done")) {
           this._startCountdown(t);
         }
@@ -222,7 +237,7 @@ class Scheduler extends EventEmitter {
 
     this._syncAwake();
 
-    if (JSON.stringify(this.state) !== before) {
+    if (dirty) {
       this._save();
     }
 

@@ -8,8 +8,12 @@ const MISS_TTL = 60 * 1000; // a missing tool is looked for again after a minute
 function onPath(name) {
   // Only .exe on Windows: spawn without a shell cannot run .cmd or .bat files (EINVAL).
   const exts = process.platform === "win32" ? [".exe"] : [""];
+  const seen = new Set();
   for (const dir of (process.env.PATH || "").split(path.delimiter)) {
     if (!dir) continue;
+    const key = process.platform === "win32" ? dir.toLowerCase() : dir;
+    if (seen.has(key)) continue;
+    seen.add(key);
     for (const ext of exts) {
       const full = path.join(dir, name + ext);
       try {
@@ -32,6 +36,8 @@ function inWinget(name) {
   } catch {
     return null;
   }
+  const target = name.toLowerCase() + ".exe";
+  const flat = name.replace("-", "").toLowerCase();
   const hits = [];
   const walk = (dir, depth) => {
     if (depth > 4) return;
@@ -43,16 +49,23 @@ function inWinget(name) {
     }
     for (const e of entries) {
       const full = path.join(dir, e.name);
-      if (e.isFile() && e.name.toLowerCase() === name + ".exe") hits.push(full);
+      if (e.isFile() && e.name.toLowerCase() === target) hits.push(full);
       else if (e.isDirectory()) walk(full, depth + 1);
     }
   };
+  const checked = new Set();
   for (const d of dirs) {
-    if (d.toLowerCase().includes(name.replace("-", "").toLowerCase()) || d.toLowerCase().includes(name)) {
+    const low = d.toLowerCase();
+    if (low.includes(flat) || low.includes(name)) {
+      checked.add(d);
       walk(path.join(pkgs, d), 0);
     }
   }
-  if (!hits.length) for (const d of dirs) walk(path.join(pkgs, d), 0);
+  if (!hits.length) {
+    for (const d of dirs) {
+      if (!checked.has(d)) walk(path.join(pkgs, d), 0);
+    }
+  }
   // Prefer a "full_build" ffmpeg, then the shortest path.
   hits.sort((a, b) => (b.includes("full_build") - a.includes("full_build")) || a.length - b.length);
   return hits[0] || null;
