@@ -7,7 +7,7 @@ const crypto = require("crypto");
 const { spawn, execFile } = require("child_process");
 const { EventEmitter } = require("events");
 const tools = require("./tools");
-const { buildOptions, isYoutubeUrl, singleVideoId, quality, pickOption, TTL: INFO_TTL } = require("./formats");
+const { buildOptions, isYoutubeUrl, quality, pickOption, TTL: INFO_TTL } = require("./formats");
 const { downloadStream, streamDone, streamBytes, probe, AbortError } = require("./segmented");
 const { Limiter, tightest } = require("./limiter");
 const { LIMITS } = require("./settings");
@@ -21,6 +21,10 @@ const ACTIVE = new Set(["downloading", "merging", "converting"]);
 const FINISHED = new Set(["done", "error", "cancelled"]);
 // Files that can join a batch: waiting, paused and failed ones.
 const BATCHABLE = new Set(["queued", "paused", "error"]);
+const EMPTY_SEGMENTS = Object.freeze([]);
+const YOUTUBE_HOSTS = /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com)$/i;
+const YOUTU_BE_HOST = /(^|\.)youtu\.be$/i;
+const ID_RE = /^[\w-]+$/;
 // The queue runs by order: lowest first. Files from older versions use their created time.
 const byOrder = (a, b) => a.order - b.order || a.created - b.created;
 const PROGRESS_RE = /^DOWNY\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|(.*)$/;
@@ -94,18 +98,47 @@ function nameFromUrl(url) {
 // What two links to the same download share: the id of a YouTube video, so youtu.be and watch?v= links match,
 // or else the link without its #part and without a slash at the end.
 function linkKey(url) {
-  const id = singleVideoId(url);
-  if (id) return `youtube:${id}`;
+  if (typeof url !== "string" || !url) return "";
+  let u;
   try {
-    const u = new URL(url);
-    u.hash = "";
-    return u.href.replace(/\/$/, "");
+    u = new URL(url);
   } catch {
     return "";
   }
+  if ((u.protocol === "https:" || u.protocol === "http:") && YOUTUBE_HOSTS.test(u.hostname)) {
+    let id = "";
+    const parts = u.pathname.split("/").filter(Boolean);
+    if (YOUTU_BE_HOST.test(u.hostname)) id = parts[0] || "";
+    else if (parts[0] === "watch") id = u.searchParams.get("v") || "";
+    else if (parts[0] === "shorts" || parts[0] === "live") id = parts[1] || "";
+    if (ID_RE.test(id)) return `youtube:${id}`;
+  }
+  u.hash = "";
+  const href = u.href;
+  return href.endsWith("/") ? href.slice(0, -1) : href;
 }
 
 const jobKey = (j) => (j.source === "youtube" && j.videoId ? `youtube:${j.videoId}` : linkKey(j.url));
+const fileDupKey = (j) => (j.kind === "file" && j.filename && j.expected > 0 ? `${String(j.filename).toLowerCase()}\0${j.expected}` : "");
+const videoDupKey = (j) => (j.source === "youtube" && j.videoId ? j.videoId : "");
+
+function addIndex(map, key, job) {
+  if (!key) return;
+  let set = map.get(key);
+  if (!set) {
+    set = new Set();
+    map.set(key, set);
+  }
+  set.add(job);
+}
+
+function delIndex(map, key, job) {
+  if (!key) return;
+  const set = map.get(key);
+  if (!set) return;
+  set.delete(job);
+  if (!set.size) map.delete(key);
+}
 
 function uniquePath(file) {
   if (!fs.existsSync(file)) return file;
@@ -126,10 +159,22 @@ function linkExpired(url) {
   }
 }
 
+function hasCookieHeader(headers) {
+  if (!headers) return false;
+  for (const k in headers) {
+    if (k.toLowerCase() === "cookie") return true;
+  }
+  return false;
+}
+
 // Headers as written to downloads.json. Cookies stay in memory only.
 function withoutCookie(headers) {
-  if (!headers) return headers;
-  return Object.fromEntries(Object.entries(headers).filter(([k]) => k.toLowerCase() !== "cookie"));
+  if (!headers || !hasCookieHeader(headers)) return headers;
+  const out = {};
+  for (const k in headers) {
+    if (k.toLowerCase() !== "cookie") out[k] = headers[k];
+  }
+  return out;
 }
 
 function removeQuietly(file) {
@@ -198,6 +243,15 @@ class Manager extends EventEmitter {
     this.file = path.join(dataDir, "downloads.json");
     this.jobs = new Map();
     this.runtime = new Map(); // id -> { ctrl, proc, bytes, samples }
+    this._pubCache = new Map();
+    this._jsonCache = new Map();
+    this._sortedJobs = [];
+    this._orderDirty = true;
+    this._byLink = new Map();
+    this._byFile = new Map();
+    this._byVideo = new Map();
+    this._jobMeta = new Map();
+    this._dirReady = false;
     // id -> the browser's Cookie header for a file download. Never saved, so after a
     // restart the download goes on without it.
     this.cookies = new Map();
@@ -207,6 +261,41 @@ class Manager extends EventEmitter {
     this.load();
     this.sweepParts();
     this.ticker = setInterval(() => this.tick(), 500);
+  }
+
+  _touch(j) {
+    if (!j) return;
+    this._pubCache.delete(j.id);
+    this._jsonCache.delete(j.id);
+  }
+
+  _indexJob(j) {
+    const prev = this._jobMeta.get(j.id);
+    const link = jobKey(j);
+    const file = fileDupKey(j);
+    const video = videoDupKey(j);
+    if (prev) {
+      if (prev.link === link && prev.file === file && prev.video === video) return;
+      delIndex(this._byLink, prev.link, j);
+      delIndex(this._byFile, prev.file, j);
+      delIndex(this._byVideo, prev.video, j);
+    }
+    addIndex(this._byLink, link, j);
+    addIndex(this._byFile, file, j);
+    addIndex(this._byVideo, video, j);
+    this._jobMeta.set(j.id, { link, file, video });
+  }
+
+  _unindexJob(j) {
+    const prev = this._jobMeta.get(j.id);
+    if (prev) {
+      delIndex(this._byLink, prev.link, j);
+      delIndex(this._byFile, prev.file, j);
+      delIndex(this._byVideo, prev.video, j);
+      this._jobMeta.delete(j.id);
+    }
+    this._pubCache.delete(j.id);
+    this._jsonCache.delete(j.id);
   }
 
   // ------------------------------------------------------------ persistence
@@ -223,10 +312,9 @@ class Manager extends EventEmitter {
       // A hand-edited or damaged file can hold anything here, and every later step reads each stream.
       j.streams = Array.isArray(j.streams) ? j.streams.filter((st) => st && typeof st === "object") : [];
       // Older versions saved the browser's cookies here.
-      for (const st of j.streams || []) {
-        const clean = withoutCookie(st?.headers);
-        if (clean && Object.keys(clean).length !== Object.keys(st.headers).length) {
-          st.headers = clean;
+      for (const st of j.streams) {
+        if (hasCookieHeader(st.headers)) {
+          st.headers = withoutCookie(st.headers);
           hadCookies = true;
         }
       }
@@ -238,24 +326,77 @@ class Manager extends EventEmitter {
       j.speed = 0;
       j.eta = null;
       this.jobs.set(j.id, j);
+      this._indexJob(j);
     }
+    this._orderDirty = true;
     if (hadCookies) this.save();
+  }
+
+  _serializeJob(j) {
+    const live = this.runtime.has(j.id);
+    if (!live) {
+      const cached = this._jsonCache.get(j.id);
+      if (cached !== undefined) return cached;
+    }
+    const streams = j.streams;
+    let out = j;
+    if (streams && streams.length) {
+      let needClone = false;
+      for (let i = 0; i < streams.length; i++) {
+        const s = streams[i];
+        if (hasCookieHeader(s.headers) || s.segments) {
+          needClone = true;
+          break;
+        }
+      }
+      if (needClone) {
+        const cleanStreams = new Array(streams.length);
+        for (let i = 0; i < streams.length; i++) {
+          const s = streams[i];
+          const headers = withoutCookie(s.headers);
+          let segs = s.segments;
+          if (segs) {
+            segs = new Array(s.segments.length);
+            for (let k = 0; k < s.segments.length; k++) {
+              const seg = s.segments[k];
+              segs[k] = { start: seg.start, end: seg.end, pos: seg.pos };
+            }
+          }
+          cleanStreams[i] = { ...s, headers, segments: segs };
+        }
+        out = { ...j, streams: cleanStreams };
+      }
+    }
+    const json = JSON.stringify(out);
+    if (!live) this._jsonCache.set(j.id, json);
+    return json;
   }
 
   save() {
     clearTimeout(this.saveTimer);
     this.saveTimer = null;
-    const rows = [...this.jobs.values()].map((j) => ({
-      ...j,
-      streams: j.streams?.map((s) => ({ ...s, headers: withoutCookie(s.headers), segments: s.segments?.map(({ start, end, pos }) => ({ start, end, pos })) })),
-    }));
+    const parts = new Array(this.jobs.size);
+    let i = 0;
+    for (const j of this.jobs.values()) parts[i++] = this._serializeJob(j);
+    const data = `[${parts.join(",")}]`;
+    const tmp = this.file + ".tmp";
     try {
-      fs.mkdirSync(this.dataDir, { recursive: true });
-      const tmp = this.file + ".tmp";
-      fs.writeFileSync(tmp, JSON.stringify(rows));
+      if (!this._dirReady) {
+        fs.mkdirSync(this.dataDir, { recursive: true });
+        this._dirReady = true;
+      }
+      fs.writeFileSync(tmp, data);
       fs.renameSync(tmp, this.file);
     } catch (e) {
-      console.error("Could not save downloads", e);
+      this._dirReady = false;
+      try {
+        fs.mkdirSync(this.dataDir, { recursive: true });
+        this._dirReady = true;
+        fs.writeFileSync(tmp, data);
+        fs.renameSync(tmp, this.file);
+      } catch (e2) {
+        console.error("Could not save downloads", e2);
+      }
     }
   }
 
@@ -266,22 +407,52 @@ class Manager extends EventEmitter {
   // ------------------------------------------------------------------ views
 
   public(j) {
-    const expected = j.expected || j.streams?.reduce((n, s) => n + (s.size || 0), 0) || 0;
+    const streams = j.streams;
+    let expected = j.expected || 0;
+    let current = null;
+    let currentIdx = 0;
+    let shownCount = 0;
+    let lastShown = null;
+    if (streams && streams.length) {
+      const needExpected = !expected;
+      for (let i = 0; i < streams.length; i++) {
+        const s = streams[i];
+        if (needExpected) expected += s.size || 0;
+        if (s.part !== "init") {
+          shownCount++;
+          lastShown = s;
+          if (!current && !streamDone(s)) {
+            current = s;
+            currentIdx = shownCount;
+          }
+        }
+      }
+      if (!current && lastShown) {
+        current = lastShown;
+        currentIdx = shownCount;
+      }
+    }
     let progress = 0;
     if (j.status === "done") progress = 1;
     else if (expected) progress = Math.min(j.downloaded / expected, 0.999);
-    // The few bytes of a clip's init stream finish at once and are not worth showing.
-    const shown = j.streams?.filter((s) => s.part !== "init");
-    const current = shown?.find((s) => !streamDone(s)) || shown?.[shown.length - 1];
     const rt = this.runtime.get(j.id);
-    let segments = [];
+    let segments = EMPTY_SEGMENTS;
+    let liveConns = 0;
     if (current?.segments && current.size) {
-      segments = current.segments.map((s) => ({
-        s: s.start / current.size,
-        e: (s.end + 1) / current.size,
-        p: Math.min(s.pos, s.end + 1) / current.size,
-        live: !!s.busy,
-      }));
+      const segs = current.segments;
+      const sz = current.size;
+      segments = new Array(segs.length);
+      for (let i = 0; i < segs.length; i++) {
+        const s = segs[i];
+        const live = !!s.busy;
+        if (live) liveConns++;
+        segments[i] = {
+          s: s.start / sz,
+          e: (s.end + 1) / sz,
+          p: Math.min(s.pos, s.end + 1) / sz,
+          live,
+        };
+      }
     }
     return {
       id: j.id, url: j.url, title: j.title, thumbnail: j.thumbnail, label: j.label, folder: j.folder,
@@ -289,20 +460,59 @@ class Manager extends EventEmitter {
       kind: j.kind, status: j.status, error: j.error, downloaded: j.downloaded, expected, progress,
       speed: j.speed || 0, eta: j.eta, filepath: j.filepath, filename: j.filepath ? path.basename(j.filepath) : "",
       created: j.created, finished: j.finished, order: j.order, mode: j.mode, phase: j.phase || "",
-      stream: current ? { role: current.role, index: shown.indexOf(current) + 1, count: shown.length } : null,
+      stream: current ? { role: current.role, index: currentIdx, count: shownCount } : null,
       clip: j.clip || null,
       limit: j.limit || 0,
       // yt-dlp cuts a clip out with ffmpeg and prints one progress line at the very end, so the bar has nothing to show until then.
       indeterminate: j.mode === "ytdlp" && !!j.clip && j.status === "downloading" && !j.downloaded,
-      segments, connections: segments.filter((s) => s.live).length || (rt?.proc ? this.settings.get().connections : 0),
+      segments, connections: liveConns || (rt?.proc ? this.settings.get().connections : 0),
       postProgress: j.postProgress || 0, resumable: j.resumable, note: j.note || "",
       batch: j.batch || null, batchIndex: j.batchIndex || 0, batchAt: j.batchAt || 0, batchMode: j.batch ? j.batchMode || "one" : null,
       scheduled: !!j.onSchedule,
     };
   }
 
+  _publicCached(j) {
+    if (!this.runtime.has(j.id)) {
+      const cached = this._pubCache.get(j.id);
+      if (
+        cached
+        && cached.status === j.status
+        && cached.downloaded === j.downloaded
+        && cached.order === j.order
+        && cached.limit === (j.limit || 0)
+        && cached.batch === (j.batch || null)
+        && cached.scheduled === !!j.onSchedule
+        && cached.filepath === j.filepath
+      ) return cached;
+      const pub = this.public(j);
+      this._pubCache.set(j.id, pub);
+      return pub;
+    }
+    return this.public(j);
+  }
+
   list() {
-    return [...this.jobs.values()].sort((a, b) => b.created - a.created).map((j) => this.public(j));
+    if (this._orderDirty) {
+      this._sortedJobs = [...this.jobs.values()].sort((a, b) => b.created - a.created);
+      this._orderDirty = false;
+    }
+    const jobs = this._sortedJobs;
+    const out = new Array(jobs.length);
+    for (let i = 0; i < jobs.length; i++) out[i] = this._publicCached(jobs[i]);
+    return out;
+  }
+
+  listRecent(limit) {
+    if (this._orderDirty) {
+      this._sortedJobs = [...this.jobs.values()].sort((a, b) => b.created - a.created);
+      this._orderDirty = false;
+    }
+    const jobs = this._sortedJobs;
+    const n = Math.min(jobs.length, Math.max(0, limit));
+    const out = new Array(n);
+    for (let i = 0; i < n; i++) out[i] = this._publicCached(jobs[i]);
+    return out;
   }
 
   get(id) {
@@ -342,32 +552,77 @@ class Manager extends EventEmitter {
   // Newest first, at most `max`.
   duplicates({ url = "", filename = "", size = 0 } = {}, max = 5) {
     const key = linkKey(url);
-    const name = String(filename).toLowerCase();
+    const fkey = filename && size > 0 ? `${String(filename).toLowerCase()}\0${size}` : "";
+    const byLink = key ? this._byLink.get(key) : null;
+    const byFile = fkey ? this._byFile.get(fkey) : null;
+    if (!byLink && !byFile) return [];
     const found = [];
-    for (const j of this.jobs.values()) {
-      if (j.status === "error" || j.status === "cancelled") continue;
-      const sameFile = j.kind === "file" && name && size > 0 && j.expected === size && String(j.filename || "").toLowerCase() === name;
-      if (!(key && jobKey(j) === key) && !sameFile) continue;
-      if (j.status === "done" && !(j.filepath && fs.existsSync(j.filepath))) continue;
-      found.push(j);
+    const seen = byLink && byFile ? new Set() : null;
+    const check = (set) => {
+      if (!set) return;
+      for (const j of set) {
+        if (seen) {
+          if (seen.has(j)) continue;
+          seen.add(j);
+        }
+        if (j.status === "error" || j.status === "cancelled") continue;
+        if (j.status === "done" && !(j.filepath && fs.existsSync(j.filepath))) continue;
+        found.push(j);
+      }
+    };
+    check(byLink);
+    check(byFile);
+    if (!found.length) return [];
+    if (found.length > 1) found.sort((a, b) => (b.finished || b.created) - (a.finished || a.created));
+    const n = Math.min(found.length, max);
+    const out = new Array(n);
+    for (let i = 0; i < n; i++) {
+      const d = this._publicCached(found[i]);
+      out[i] = { id: d.id, title: d.title, label: d.label, kind: d.kind, status: d.status, progress: d.progress, filename: d.filename, finished: d.finished, created: d.created, clip: d.clip };
     }
-    return found
-      .sort((a, b) => (b.finished || b.created) - (a.finished || a.created))
-      .slice(0, max)
-      .map((j) => {
-        const d = this.public(j);
-        return { id: d.id, title: d.title, label: d.label, kind: d.kind, status: d.status, progress: d.progress, filename: d.filename, finished: d.finished, created: d.created, clip: d.clip };
-      });
+    return out;
+  }
+
+  // Returns a Set of urls from `urls` that Downy already has or is getting.
+  haveUrls(urls) {
+    const have = new Set();
+    const existsCache = new Map();
+    const fileExists = (fp) => {
+      if (!fp) return false;
+      let ok = existsCache.get(fp);
+      if (ok === undefined) {
+        ok = fs.existsSync(fp);
+        existsCache.set(fp, ok);
+      }
+      return ok;
+    };
+    for (const u of urls) {
+      const key = linkKey(u);
+      const set = key ? this._byLink.get(key) : null;
+      if (!set) continue;
+      for (const j of set) {
+        if (j.status === "error" || j.status === "cancelled") continue;
+        if (j.status === "done" && !fileExists(j.filepath)) continue;
+        have.add(u);
+        break;
+      }
+    }
+    return have;
   }
 
   // The YouTube videos Downy has, or is getting, out of `ids`, for the playlist picker.
   haveVideos(ids) {
-    const want = new Set(ids);
     const have = new Set();
-    for (const j of this.jobs.values()) {
-      if (j.source !== "youtube" || !want.has(j.videoId) || j.status === "error" || j.status === "cancelled") continue;
-      if (j.status === "done" && !(j.filepath && fs.existsSync(j.filepath))) continue;
-      have.add(j.videoId);
+    for (const id of ids) {
+      if (have.has(id)) continue;
+      const set = this._byVideo.get(id);
+      if (!set) continue;
+      for (const j of set) {
+        if (j.status === "error" || j.status === "cancelled") continue;
+        if (j.status === "done" && !(j.filepath && fs.existsSync(j.filepath))) continue;
+        have.add(id);
+        break;
+      }
     }
     return [...have];
   }
@@ -404,10 +659,12 @@ class Manager extends EventEmitter {
     this.prepare(job, custom);
     job.order = this.lastOrder() + 1;
     this.jobs.set(job.id, job);
+    this._indexJob(job);
+    this._orderDirty = true;
     this.save();
     this.changed();
     this.schedule();
-    return this.public(job);
+    return this._publicCached(job);
   }
 
   prepare(job, custom) {
@@ -430,11 +687,13 @@ class Manager extends EventEmitter {
       this.prepare(job, { dir: custom.dir, schedule: custom.schedule });
       Object.assign(job, { batch: id, batchIndex: k + 1, batchAt: at, batchMode: mode === "all" ? "all" : "one", order: ++order });
       this.jobs.set(job.id, job);
+      this._indexJob(job);
     });
+    this._orderDirty = true;
     this.save();
     this.changed();
     this.schedule();
-    return { batch: id, downloads: jobs.map((j) => this.public(j)) };
+    return { batch: id, downloads: jobs.map((j) => this._publicCached(j)) };
   }
 
   // Where a draft would be saved, without creating anything.
@@ -497,6 +756,8 @@ class Manager extends EventEmitter {
     const option = pickOption(buildOptions(entry.info), j.pick);
     if (!option) throw new Error("This video has no format for the quality picked");
     Object.assign(j, videoFields(j.url, entry, option, null));
+    this._touch(j);
+    this._indexJob(j);
     this.saveSoon();
   }
 
@@ -558,41 +819,71 @@ class Manager extends EventEmitter {
     return { batch, added: drafts.length, failed };
   }
 
-  pause(id) {
-    const j = this.jobs.get(id);
-    if (!j) return;
+  _pauseJob(j) {
     delete j.onSchedule; // pausing by hand takes the file off the schedule
     if (j.status === "queued" || j.status === "scheduled") j.status = "paused";
     else if (j.status === "downloading") {
       j.pausing = true;
-      const rt = this.runtime.get(id);
+      const rt = this.runtime.get(j.id);
       rt?.ctrl.abort();
       if (rt?.proc) killTree(rt.proc);
     }
+    this._touch(j);
+  }
+
+  pause(id) {
+    const j = this.jobs.get(id);
+    if (!j) return;
+    this._pauseJob(j);
     this.save();
     this.changed();
+  }
+
+  _resumeJob(j, order) {
+    j.status = "queued";
+    delete j.onSchedule; // "Start now" on a scheduled file takes it off the schedule
+    j.order = order; // a resumed file joins the end of the line
+    j.error = "";
+    this._touch(j);
   }
 
   resume(id) {
     const j = this.jobs.get(id);
     if (!j || !(j.status === "paused" || j.status === "error" || j.status === "scheduled")) return;
-    j.status = "queued";
-    delete j.onSchedule; // "Start now" on a scheduled file takes it off the schedule
-    j.order = this.lastOrder() + 1; // a resumed file joins the end of the line
-    j.error = "";
+    this._resumeJob(j, this.lastOrder() + 1);
     this.save();
     this.changed();
     this.schedule();
   }
 
   pauseAll() {
-    for (const j of this.jobs.values()) if (j.status === "queued" || j.status === "downloading") this.pause(j.id);
+    let any = false;
+    for (const j of this.jobs.values()) {
+      if (j.status === "queued" || j.status === "downloading") {
+        this._pauseJob(j);
+        any = true;
+      }
+    }
+    if (any) {
+      this.save();
+      this.changed();
+    }
   }
 
   // Paused files join the line in the order they had.
   resumeAll() {
-    const paused = [...this.jobs.values()].filter((j) => j.status === "paused").sort(byOrder);
-    for (const j of paused) this.resume(j.id);
+    const paused = [];
+    let order = 0;
+    for (const j of this.jobs.values()) {
+      if (j.order > order) order = j.order;
+      if (j.status === "paused") paused.push(j);
+    }
+    if (!paused.length) return;
+    paused.sort(byOrder);
+    for (const j of paused) this._resumeJob(j, ++order);
+    this.save();
+    this.changed();
+    this.schedule();
   }
 
   // ------------------------------------------------------------ speed limit
@@ -615,6 +906,7 @@ class Manager extends EventEmitter {
     const n = Math.round(Number(rate));
     const [lo, hi] = LIMITS.speedLimit;
     j.limit = Number.isFinite(n) && n > 0 ? Math.min(hi, Math.max(lo, n)) : 0;
+    this._touch(j);
     this.runtime.get(id)?.limiter?.setRate(j.limit);
     this.retune(j);
     this.save();
@@ -647,7 +939,9 @@ class Manager extends EventEmitter {
   }
 
   queue() {
-    return [...this.jobs.values()].filter((j) => j.status === "queued").sort(byOrder);
+    const out = [];
+    for (const j of this.jobs.values()) if (j.status === "queued") out.push(j);
+    return out.sort(byOrder);
   }
 
   // Puts a waiting file in front of beforeId, or at the end of the line when beforeId is empty.
@@ -664,7 +958,12 @@ class Manager extends EventEmitter {
     const rest = queue.filter((x) => x !== j);
     const at = beforeId ? rest.findIndex((x) => x.id === beforeId) : -1;
     rest.splice(at < 0 ? rest.length : at, 0, j);
-    rest.forEach((x, k) => (x.order = slots[k]));
+    for (let k = 0; k < rest.length; k++) {
+      if (rest[k].order !== slots[k]) {
+        rest[k].order = slots[k];
+        this._touch(rest[k]);
+      }
+    }
     this.save();
     this.changed();
   }
@@ -678,10 +977,19 @@ class Manager extends EventEmitter {
 
   // Scheduled files join the end of the line in their old order. Returns their ids.
   releaseScheduled() {
-    const waiting = [...this.jobs.values()].filter((j) => j.status === "scheduled").sort(byOrder);
+    const waiting = [];
+    let order = 0;
+    for (const j of this.jobs.values()) {
+      if (j.order > order) order = j.order;
+      if (j.status === "scheduled") waiting.push(j);
+    }
     if (!waiting.length) return [];
-    let order = this.lastOrder();
-    for (const j of waiting) Object.assign(j, { status: "queued", order: ++order });
+    waiting.sort(byOrder);
+    for (const j of waiting) {
+      j.status = "queued";
+      j.order = ++order;
+      this._touch(j);
+    }
     this.save();
     this.changed();
     this.schedule();
@@ -691,21 +999,29 @@ class Manager extends EventEmitter {
   // Merging and converting files finish, as with pause(). Without keep, files still waiting for the start
   // are paused too: when Downy was closed at the stop time, load() already put the run's files back there.
   parkScheduled(keep) {
-    const parked = keep ? ["queued", "downloading"] : ["queued", "downloading", "scheduled"];
-    for (const j of [...this.jobs.values()]) {
-      if (!j.onSchedule || !parked.includes(j.status)) continue;
+    for (const j of this.jobs.values()) {
+      if (!j.onSchedule) continue;
+      if (j.status !== "queued" && j.status !== "downloading" && (keep || j.status !== "scheduled")) continue;
       const waiting = j.status === "queued";
-      this.pause(j.id); // takes the file off the schedule, which keep puts back
+      this._pauseJob(j); // takes the file off the schedule, which keep puts back
       if (!keep) continue;
       j.onSchedule = true;
       if (waiting) j.status = "scheduled";
+      this._touch(j);
     }
     this.save();
     this.changed();
   }
 
   pendingScheduled() {
-    return [...this.jobs.values()].filter((j) => j.onSchedule);
+    const out = [];
+    for (const j of this.jobs.values()) if (j.onSchedule) out.push(j);
+    return out;
+  }
+
+  hasPendingScheduled() {
+    for (const j of this.jobs.values()) if (j.onSchedule) return true;
+    return false;
   }
 
   // ---------------------------------------------------------------- batches
@@ -714,7 +1030,9 @@ class Manager extends EventEmitter {
   // same time" says, and a file that fails is skipped. Each file keeps its batch id, its
   // place in the batch and when the batch was made, so a batch needs nothing else saved.
   batchJobs(id) {
-    return [...this.jobs.values()].filter((j) => j.batch === id).sort((a, b) => a.batchIndex - b.batchIndex);
+    const out = [];
+    for (const j of this.jobs.values()) if (j.batch === id) out.push(j);
+    return out.sort((a, b) => a.batchIndex - b.batchIndex);
   }
 
   // Takes waiting, paused and failed files, in the order they have in the queue.
@@ -727,9 +1045,12 @@ class Manager extends EventEmitter {
     const id = crypto.randomUUID().replace(/-/g, "").slice(0, 12);
     const at = Date.now();
     let order = this.lastOrder();
-    picked.forEach((j, k) => Object.assign(j, {
-      batch: id, batchIndex: k + 1, batchAt: at, batchMode: mode === "all" ? "all" : "one", status: "queued", error: "", order: ++order,
-    }));
+    picked.forEach((j, k) => {
+      Object.assign(j, {
+        batch: id, batchIndex: k + 1, batchAt: at, batchMode: mode === "all" ? "all" : "one", status: "queued", error: "", order: ++order,
+      });
+      this._touch(j);
+    });
     this.save();
     this.changed();
     this.schedule();
@@ -737,48 +1058,44 @@ class Manager extends EventEmitter {
   }
 
   pauseBatch(id) {
-    for (const j of this.batchJobs(id)) if (j.status === "queued" || j.status === "downloading") this.pause(j.id);
+    let any = false;
+    for (const j of this.batchJobs(id)) {
+      if (j.status === "queued" || j.status === "downloading") {
+        this._pauseJob(j);
+        any = true;
+      }
+    }
+    if (any) {
+      this.save();
+      this.changed();
+    }
   }
 
   // Paused files go back in line in batch order.
   resumeBatch(id) {
-    for (const j of this.batchJobs(id)) if (j.status === "paused") this.resume(j.id);
+    const jobs = this.batchJobs(id).filter((j) => j.status === "paused");
+    if (!jobs.length) return;
+    let order = this.lastOrder();
+    for (const j of jobs) this._resumeJob(j, ++order);
+    this.save();
+    this.changed();
+    this.schedule();
   }
 
   retryBatch(id) {
-    for (const j of this.batchJobs(id)) if (j.status === "error") this.resume(j.id);
-  }
-
-  cancelBatch(id) {
-    for (const j of this.batchJobs(id)) this.cancel(j.id);
-  }
-
-  // The files stay in the list as ordinary downloads.
-  dismissBatch(id) {
-    for (const j of this.batchJobs(id)) {
-      delete j.batch;
-      delete j.batchIndex;
-      delete j.batchAt;
-      delete j.batchMode;
-    }
+    const jobs = this.batchJobs(id).filter((j) => j.status === "error");
+    if (!jobs.length) return;
+    let order = this.lastOrder();
+    for (const j of jobs) this._resumeJob(j, ++order);
     this.save();
     this.changed();
+    this.schedule();
   }
 
-  // Tells main.js once the last file of a batch has ended, so it can send one notification for all of them.
-  batchEnded(id) {
-    const jobs = this.batchJobs(id);
-    if (jobs.some((j) => j.status === "queued" || j.status === "scheduled" || j.status === "paused" || ACTIVE.has(j.status))) return;
-    const saved = jobs.filter((j) => j.status === "done").length;
-    const failed = jobs.filter((j) => j.status === "error").length;
-    if (saved || failed) this.emit("batch-finished", { id, count: jobs.length, saved, failed });
-  }
-
-  cancel(id) {
-    const j = this.jobs.get(id);
-    if (!j || FINISHED.has(j.status)) return;
+  _cancelJob(j) {
+    if (!j || FINISHED.has(j.status)) return false;
     delete j.onSchedule;
-    const rt = this.runtime.get(id);
+    const rt = this.runtime.get(j.id);
     if (rt) {
       j.cancelling = true;
       rt.ctrl.abort();
@@ -788,18 +1105,68 @@ class Manager extends EventEmitter {
       j.finished = Date.now();
       this.cleanup(j);
     }
+    this._touch(j);
+    return true;
+  }
+
+  cancelBatch(id) {
+    let any = false;
+    for (const j of this.batchJobs(id)) {
+      if (this._cancelJob(j)) any = true;
+    }
+    if (any) {
+      this.save();
+      this.changed();
+    }
+  }
+
+  // The files stay in the list as ordinary downloads.
+  dismissBatch(id) {
+    for (const j of this.batchJobs(id)) {
+      delete j.batch;
+      delete j.batchIndex;
+      delete j.batchAt;
+      delete j.batchMode;
+      this._touch(j);
+    }
+    this.save();
+    this.changed();
+  }
+
+  // Tells main.js once the last file of a batch has ended, so it can send one notification for all of them.
+  batchEnded(id) {
+    let count = 0;
+    let saved = 0;
+    let failed = 0;
+    for (const j of this.jobs.values()) {
+      if (j.batch !== id) continue;
+      if (j.status === "queued" || j.status === "scheduled" || j.status === "paused" || ACTIVE.has(j.status)) return;
+      count++;
+      if (j.status === "done") saved++;
+      else if (j.status === "error") failed++;
+    }
+    if (saved || failed) this.emit("batch-finished", { id, count, saved, failed });
+  }
+
+  cancel(id) {
+    const j = this.jobs.get(id);
+    if (!this._cancelJob(j)) return;
     this.save();
     this.changed();
   }
 
   // Takes one id or a list of ids, and saves once.
   remove(ids) {
+    let removed = false;
     for (const id of [].concat(ids)) {
       const j = this.jobs.get(id);
       if (!j || this.runtime.has(id)) continue;
       this.jobs.delete(id);
+      this._unindexJob(j);
       this.cleanup(j); // a failed job still has its part files for a retry
+      removed = true;
     }
+    if (removed) this._orderDirty = true;
     this.save();
     this.changed();
   }
@@ -807,11 +1174,15 @@ class Manager extends EventEmitter {
   // scope "done" clears finished downloads, "failed" clears failed and cancelled ones, anything else clears both.
   clearFinished(scope) {
     const match = scope === "done" ? (s) => s === "done" : scope === "failed" ? (s) => s === "error" || s === "cancelled" : (s) => FINISHED.has(s);
+    let removed = false;
     for (const [id, j] of this.jobs) {
       if (!match(j.status)) continue;
       this.jobs.delete(id);
+      this._unindexJob(j);
       this.cleanup(j);
+      removed = true;
     }
+    if (removed) this._orderDirty = true;
     this.save();
     this.changed();
   }
@@ -828,7 +1199,12 @@ class Manager extends EventEmitter {
       if (rt.proc) killTree(rt.proc);
     }
     await Promise.allSettled([...this.runtime.values()].map((rt) => rt.done));
-    for (const j of this.jobs.values()) if (ACTIVE.has(j.status)) j.status = "paused";
+    for (const j of this.jobs.values()) {
+      if (ACTIVE.has(j.status)) {
+        j.status = "paused";
+        this._touch(j);
+      }
+    }
     if (resume) {
       // Files that were running go back to the front of the line, in the order they had.
       const back = running.map((id) => this.jobs.get(id)).filter((j) => j?.status === "paused").sort(byOrder);
@@ -836,6 +1212,7 @@ class Manager extends EventEmitter {
       for (const j of back.reverse()) {
         j.status = "queued";
         j.order = --first;
+        this._touch(j);
       }
     }
     this.save();
@@ -844,7 +1221,9 @@ class Manager extends EventEmitter {
   // --------------------------------------------------------------- schedule
 
   activeCount() {
-    return [...this.jobs.values()].filter((j) => ACTIVE.has(j.status)).length;
+    let n = 0;
+    for (const j of this.jobs.values()) if (ACTIVE.has(j.status)) n++;
+    return n;
   }
 
   // A one-at-a-time batch takes one slot at most. When the line reaches one of its files,
@@ -854,16 +1233,35 @@ class Manager extends EventEmitter {
     if (this.stopping) return;
     const max = Math.max(1, this.settings.get().maxActive);
     const serial = (j) => j.batch && j.batchMode !== "all";
-    const busy = new Set([...this.jobs.values()].filter((j) => serial(j) && ACTIVE.has(j.status)).map((j) => j.batch));
-    for (const j of this.queue()) {
-      if (this.activeCount() >= max) break;
+    let active = 0;
+    const busy = new Set();
+    const queued = [];
+    const batchFirst = new Map(); // batch id -> queued job with lowest batchIndex
+    for (const j of this.jobs.values()) {
+      if (ACTIVE.has(j.status)) {
+        active++;
+        if (serial(j)) busy.add(j.batch);
+      } else if (j.status === "queued") {
+        queued.push(j);
+        if (serial(j)) {
+          const cur = batchFirst.get(j.batch);
+          if (!cur || j.batchIndex < cur.batchIndex) batchFirst.set(j.batch, j);
+        }
+      }
+    }
+    if (active >= max || !queued.length) return;
+    queued.sort(byOrder);
+    for (const j of queued) {
+      if (active >= max) break;
       if (!serial(j)) {
         this.start(j);
+        active++;
         continue;
       }
       if (busy.has(j.batch)) continue;
       busy.add(j.batch);
-      this.start(this.batchJobs(j.batch).find((x) => x.status === "queued"));
+      this.start(batchFirst.get(j.batch));
+      active++;
     }
   }
 
@@ -898,9 +1296,12 @@ class Manager extends EventEmitter {
     j.phase = "";
     j.pausing = false;
     j.cancelling = false;
+    this._touch(j);
     this.changed();
     rt.done = this.run(j, rt).finally(() => {
       this.runtime.delete(j.id);
+      this._touch(j);
+      this._indexJob(j);
       this.save();
       this.changed();
       this.schedule();
@@ -1079,12 +1480,16 @@ class Manager extends EventEmitter {
   // are downloaded. A stream without an index stays whole. It runs once: a resumed job keeps its plan.
   async planClip(j, rt) {
     if (!j.clip || j.clipPlanned) return;
-    const opts = { signal: rt.ctrl.signal, refresh: () => this.refreshUrls(j) };
-    const plans = [];
-    for (const st of j.streams) plans.push(await planStream(st, j.clip, opts));
+    let refreshing = null;
+    const opts = {
+      signal: rt.ctrl.signal,
+      refresh: () => (refreshing ??= this.refreshUrls(j).finally(() => (refreshing = null))),
+    };
+    const plans = await Promise.all(j.streams.map((st) => planStream(st, j.clip, opts)));
     j.streams = j.streams.flatMap((st, i) => (plans[i] ? splitStream(st, plans[i]) : [st]));
     j.clipPlanned = true;
     j.expected = j.streams.reduce((n, s) => n + (s.size || 0), 0);
+    this._touch(j);
     this.saveSoon();
   }
 
@@ -1107,9 +1512,11 @@ class Manager extends EventEmitter {
         connections: this.settings.get().connections,
         signal: rt.ctrl.signal,
         onBytes: (n) => (rt.bytes += n),
-        throttle: async (n, signal) => {
-          await rt.limiter.take(n, signal);
-          await this.limit.take(n, signal);
+        throttle: (n, signal) => {
+          if (!rt.limiter.rate && !this.limit.rate) return;
+          if (!rt.limiter.rate) return this.limit.take(n, signal);
+          if (!this.limit.rate) return rt.limiter.take(n, signal);
+          return rt.limiter.take(n, signal).then(() => this.limit.take(n, signal));
         },
         refresh: () => this.refreshUrls(j),
         routes,

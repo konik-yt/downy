@@ -176,7 +176,11 @@ if (!app.requestSingleInstanceLock()) {
   // Opens the link grabber's picker. Links Downy already has start unticked.
   function showGrab(g) {
     grabbed = g;
-    const have = g.listing.entries.filter((e) => dupesOf({ url: e.url }).length).map((e) => e.id);
+    let have = [];
+    if (settings.get().warnDuplicates !== false) {
+      const owned = manager.haveUrls(g.listing.entries.map((e) => e.url));
+      have = g.listing.entries.filter((e) => owned.has(e.url)).map((e) => e.id);
+    }
     show();
     const send = () => win?.webContents.send("grab", { ...g.listing, have });
     if (win.webContents.isLoading()) win.webContents.once("did-finish-load", send);
@@ -200,17 +204,35 @@ if (!app.requestSingleInstanceLock()) {
   }
 
   let trayMenuKey = "";
+  let trayTooltip = "";
   function updateTray(list) {
     if (!tray) return;
-    const active = list.filter((d) => d.status === "downloading");
-    const speed = active.reduce((n, d) => n + d.speed, 0);
-    tray.setToolTip(active.length
-      ? `Downy: ${active.length} downloading at ${formatSpeed(speed)}`
-      : "Downy: no downloads running");
+    let activeCount = 0;
+    let speed = 0;
+    let canPause = false;
+    let canResume = false;
+    for (let i = 0; i < list.length; i++) {
+      const d = list[i];
+      const st = d.status;
+      if (st === "downloading") {
+        activeCount++;
+        speed += d.speed;
+        canPause = true;
+      } else if (st === "queued") {
+        canPause = true;
+      } else if (st === "paused") {
+        canResume = true;
+      }
+    }
+    const tip = activeCount
+      ? `Downy: ${activeCount} downloading at ${formatSpeed(speed)}`
+      : "Downy: no downloads running";
+    if (tip !== trayTooltip) {
+      trayTooltip = tip;
+      tray.setToolTip(tip);
+    }
     // Updates come several times a second while files run. The menu is rebuilt only when what it offers changes.
-    const canPause = list.some((d) => d.status === "downloading" || d.status === "queued");
-    const canResume = list.some((d) => d.status === "paused");
-    const menuKey = [canPause, canResume, updater?.ready ? updater.state.version : ""].join("|");
+    const menuKey = `${canPause ? 1 : 0}|${canResume ? 1 : 0}|${updater?.ready ? updater.state.version : ""}`;
     if (menuKey === trayMenuKey) return;
     trayMenuKey = menuKey;
     tray.setContextMenu(Menu.buildFromTemplate([
@@ -237,7 +259,7 @@ if (!app.requestSingleInstanceLock()) {
 
   function applyLogin() {
     if (!app.isPackaged) return; // a dev build would register the bare electron.exe
-    const openAtLogin = !!(settings.get().openAtLogin || manager.pendingScheduled().length > 0);
+    const openAtLogin = !!(settings.get().openAtLogin || manager.hasPendingScheduled());
     if (openAtLogin === lastLogin) return;
     lastLogin = openAtLogin;
     app.setLoginItemSettings({ openAtLogin, path: process.execPath, args: ["--hidden"] });
