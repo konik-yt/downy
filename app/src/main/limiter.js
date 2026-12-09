@@ -7,6 +7,7 @@ const { AbortError } = require("./segmented");
 
 const BURST_SECS = 0.25; // the bucket holds a quarter second of bytes, so a pause cannot bank a long burst that breaks the cap.
 const MIN_BURST = 16 * 1024; // a floor so a very low rate still lets a normal read through in one go.
+const RESOLVED = Promise.resolve();
 
 class Limiter {
   // rate is in bytes per second.
@@ -15,6 +16,7 @@ class Limiter {
     this.tokens = 0; // bytes that may pass now. Negative while a chunk bigger than the bucket is paid off.
     this.stamp = performance.now();
     this.queue = []; // waiters in arrival order: { n, done }
+    this.head = 0;
     this.timer = null;
     this.setRate(rate);
   }
@@ -41,7 +43,7 @@ class Limiter {
     if (!this._rate) this.tokens = 0;
     else if (!was) this.tokens = this.capacity();
     else this.tokens = Math.min(this.tokens, this.capacity());
-    this.pump();
+    this.pump(true);
   }
 
   // Resolves once n bytes may pass. The first waiter goes as soon as the bucket is above zero, even when
@@ -49,13 +51,20 @@ class Limiter {
   // below zero by the excess, and the next waiter pays that off first.
   take(n, signal) {
     if (signal?.aborted) return Promise.reject(new AbortError());
-    if (!this._rate || !(n > 0)) return Promise.resolve();
+    if (!this._rate || !(n > 0)) return RESOLVED;
+    if (this.head === this.queue.length) {
+      this.refill();
+      if (this.tokens > 0) {
+        this.tokens -= n;
+        return RESOLVED;
+      }
+    }
     return new Promise((resolve, reject) => {
-      const waiter = { n };
+      const waiter = { n, done: null };
       const onAbort = () => {
-        this.queue.splice(this.queue.indexOf(waiter), 1);
+        waiter.done = null;
         reject(new AbortError());
-        this.pump();
+        this.pump(true);
       };
       waiter.done = () => {
         signal?.removeEventListener("abort", onAbort);
@@ -63,7 +72,7 @@ class Limiter {
       };
       signal?.addEventListener("abort", onAbort, { once: true });
       this.queue.push(waiter);
-      this.pump();
+      this.pump(false);
     });
   }
 
@@ -72,33 +81,54 @@ class Limiter {
     if (!this._rate || !(n > 0)) return;
     this.refill();
     this.tokens -= n;
-    this.pump();
+    this.pump(true);
   }
 
   // Lets waiters go while the bucket is above zero, then sets one timer for when it climbs back above zero.
-  pump() {
+  pump(reschedule = true) {
     this.refill();
-    while (this.queue.length && (!this._rate || this.tokens > 0)) {
-      const waiter = this.queue.shift();
+    while (this.head < this.queue.length) {
+      const waiter = this.queue[this.head];
+      if (!waiter.done) {
+        this.queue[this.head++] = null;
+        continue;
+      }
+      if (this._rate && this.tokens <= 0) break;
+      this.queue[this.head++] = null;
       if (this._rate) this.tokens -= waiter.n;
       waiter.done();
     }
-    clearTimeout(this.timer);
-    this.timer = null;
-    if (this.queue.length) {
-      const wait = Math.max(1, Math.ceil((-this.tokens / this._rate) * 1000));
-      this.timer = setTimeout(() => {
+    if (this.head === this.queue.length) {
+      this.queue.length = 0;
+      this.head = 0;
+      if (this.timer) {
+        clearTimeout(this.timer);
         this.timer = null;
-        this.pump();
-      }, wait);
+      }
+      return;
     }
+    if (this.head >= 64 && this.head * 2 >= this.queue.length) {
+      this.queue = this.queue.slice(this.head);
+      this.head = 0;
+    }
+    if (this.timer && !reschedule) return;
+    if (this.timer) clearTimeout(this.timer);
+    const wait = Math.max(1, Math.ceil((-this.tokens / this._rate) * 1000));
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      this.pump(true);
+    }, wait);
   }
 }
 
 // The smallest rate above zero among the given ones, or 0 when none is set.
 function tightest(...rates) {
-  const set = rates.filter((r) => r > 0);
-  return set.length ? Math.min(...set) : 0;
+  let best = 0;
+  for (let i = 0; i < rates.length; i++) {
+    const r = rates[i];
+    if (r > 0 && (!best || r < best)) best = r;
+  }
+  return best;
 }
 
 module.exports = { Limiter, tightest, BURST_SECS, MIN_BURST };

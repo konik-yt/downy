@@ -141,8 +141,13 @@ async function downloadStream(st, opts) {
   if (!st.segments || !st.segments.length) st.segments = split(st.size, opts.connections * (useRoutes ? opts.routes.length : 1));
   for (const s of st.segments) s.busy = false;
 
-  const exists = fs.existsSync(st.path);
-  const fh = await fs.promises.open(st.path, exists ? "r+" : "w+");
+  let fh;
+  try {
+    fh = await fs.promises.open(st.path, "r+");
+  } catch (e) {
+    if (e.code !== "ENOENT") throw e;
+    fh = await fs.promises.open(st.path, "w+");
+  }
   try {
     const stat = await fh.stat();
     if (stat.size !== st.size) await fh.truncate(st.size);
@@ -313,26 +318,40 @@ function runWorkers(st, fh, opts) {
             throw Object.assign(new Error(`The server answered ${res.status}`), { retry: res.status >= 500 || res.status === 429 });
           }
           const before = seg.pos;
-          for await (const chunk of res.body) {
-            const room = seg.end - seg.pos + 1; // another connection may have taken the tail
-            if (room <= 0) break;
-            let buf = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
-            if (buf.length > room) buf = buf.subarray(0, room);
-            seg.writing = buf.length;
-            try {
-              await fh.write(buf, 0, buf.length, seg.pos);
-            } finally {
-              seg.writing = 0;
+          const reader = res.body.getReader();
+          let ended = false;
+          try {
+            while (true) {
+              const { done, value: chunk } = await reader.read();
+              if (done) {
+                ended = true;
+                break;
+              }
+              const room = seg.end - seg.pos + 1; // another connection may have taken the tail
+              if (room <= 0) break;
+              let buf = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+              if (buf.length > room) buf = buf.subarray(0, room);
+              seg.writing = buf.length;
+              try {
+                await fh.write(buf, 0, buf.length, seg.pos);
+              } finally {
+                seg.writing = 0;
+              }
+              seg.pos += buf.length;
+              onBytes(buf.length);
+              if (slot) {
+                const now = performance.now();
+                slot.bytes += buf.length;
+                slot.secs += (now - mark) / 1000;
+                mark = now;
+              }
+              const tp = opts.throttle?.(buf.length, local.signal);
+              if (tp) await tp;
             }
-            seg.pos += buf.length;
-            onBytes(buf.length);
-            if (slot) {
-              const now = performance.now();
-              slot.bytes += buf.length;
-              slot.secs += (now - mark) / 1000;
-              mark = now;
-            }
-            await opts.throttle?.(buf.length, local.signal);
+          } finally {
+            seg.writing = 0;
+            if (!ended) reader.cancel().catch(() => {});
+            reader.releaseLock();
           }
           if (seg.pos === before && seg.pos <= seg.end) throw new Error("The server sent no data");
           attempts = 0;
@@ -365,23 +384,34 @@ async function single(st, { signal, onBytes, throttle }) {
     res.body?.cancel().catch(() => {});
     throw new Error(`The server answered ${res.status}`);
   }
-  const out = fs.createWriteStream(st.path);
+  const out = fs.createWriteStream(st.path, { highWaterMark: 256 * 1024 });
   let writeError = null;
   const failed = new Promise((_, reject) => out.once("error", (e) => reject((writeError = e))));
   failed.catch(() => {});
+  const reader = res.body.getReader();
+  let ended = false;
   try {
-    for await (const chunk of res.body) {
+    while (true) {
+      const { done, value: chunk } = await reader.read();
+      if (done) {
+        ended = true;
+        break;
+      }
       if (writeError) throw writeError;
-      if (!out.write(Buffer.from(chunk))) await Promise.race([new Promise((r) => out.once("drain", r)), failed]);
-      st.segments[0].pos += chunk.byteLength;
-      onBytes(chunk.byteLength);
-      await throttle?.(chunk.byteLength, signal);
+      const buf = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+      if (!out.write(buf)) await Promise.race([new Promise((r) => out.once("drain", r)), failed]);
+      st.segments[0].pos += buf.length;
+      onBytes(buf.length);
+      const tp = throttle?.(buf.length, signal);
+      if (tp) await tp;
     }
   } catch (e) {
     if (writeError) throw writeError;
     if (signal.aborted) throw new AbortError();
     throw e;
   } finally {
+    if (!ended) reader.cancel().catch(() => {});
+    reader.releaseLock();
     if (!out.destroyed) await new Promise((r) => out.end(r));
   }
   if (writeError) throw writeError;
