@@ -10,11 +10,15 @@ const { Readable, Transform } = require("stream");
 const { pipeline } = require("stream/promises");
 
 const SIG = { end: 0x06054b50, end64: 0x06064b50, locator64: 0x07064b50, central: 0x02014b50, local: 0x04034b50 };
+const END_SIG = Buffer.from([0x50, 0x4b, 0x05, 0x06]);
+const EMPTY_BUF = Buffer.alloc(0);
 const END_SIZE = 22;
 const MAX_COMMENT = 0xffff;
 const MAX_DIRECTORY = 64 * 1024 * 1024;
 // Fetching a gap this small between two chosen entries beats making more requests.
 const MERGE_GAP = 1024 * 1024;
+const DIRECT_MAX = 512 * 1024; // entries up to this size unpack directly without stream pipeline overhead
+const EXTRACT_CONCURRENCY = 16;
 const READ_TIMEOUT = 10000;
 const FLAG_ENCRYPTED = 0x1;
 const FLAG_UTF8 = 0x800;
@@ -23,6 +27,12 @@ const DEFLATE = 8;
 
 const damaged = () => new Error("The ZIP archive is damaged");
 
+function inflateRawAsync(buf, maxOutputLength) {
+  return new Promise((resolve, reject) => {
+    zlib.inflateRaw(buf, { maxOutputLength }, (err, out) => (err ? reject(err) : resolve(out)));
+  });
+}
+
 // ---------------------------------------------------------------- names
 
 // The upper half of code page 437, which ZIP tools used for names before UTF-8.
@@ -30,13 +40,27 @@ const CP437 =
   "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐" +
   "└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■ ";
 const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
+const looseUtf8 = new TextDecoder("utf-8");
+
+function isAscii(bytes) {
+  for (let i = 0; i < bytes.length; i++) {
+    if (bytes[i] >= 0x80) return false;
+  }
+  return true;
+}
 
 function decodeName(bytes, utf8) {
-  if (utf8) return new TextDecoder("utf-8").decode(bytes);
+  if (utf8) return Buffer.isBuffer(bytes) ? bytes.toString("utf8") : looseUtf8.decode(bytes);
+  if (isAscii(bytes)) return Buffer.isBuffer(bytes) ? bytes.toString("latin1") : strictUtf8.decode(bytes);
   try {
     return strictUtf8.decode(bytes);
   } catch {
-    return Array.from(bytes, (b) => (b < 0x80 ? String.fromCharCode(b) : CP437[b - 0x80])).join("");
+    let out = "";
+    for (let i = 0; i < bytes.length; i++) {
+      const b = bytes[i];
+      out += b < 0x80 ? String.fromCharCode(b) : CP437[b - 0x80];
+    }
+    return out;
   }
 }
 
@@ -44,8 +68,12 @@ function decodeName(bytes, utf8) {
 
 // The end of central directory record sits in the last 22 bytes plus a comment of up to 64 KB.
 function findEnd(tail) {
-  for (let at = tail.length - END_SIZE; at >= 0; at--) {
-    if (tail.readUInt32LE(at) === SIG.end && at + END_SIZE + tail.readUInt16LE(at + 20) <= tail.length) return at;
+  let at = tail.length - END_SIZE;
+  while (at >= 0) {
+    at = tail.lastIndexOf(END_SIG, at);
+    if (at < 0) return -1;
+    if (at + END_SIZE + tail.readUInt16LE(at + 20) <= tail.length) return at;
+    at--;
   }
   return -1;
 }
@@ -76,7 +104,7 @@ function readZip64Extra(extra, entry) {
 
 function parseCentral(cd, count, cdOffset) {
   if (count > cd.length / 46) throw damaged();
-  const entries = [];
+  const entries = new Array(count);
   let p = 0;
   for (let index = 0; index < count; index++) {
     if (p + 46 > cd.length || cd.readUInt32LE(p) !== SIG.central) throw damaged();
@@ -87,24 +115,25 @@ function parseCentral(cd, count, cdOffset) {
     const commentLen = cd.readUInt16LE(p + 32);
     const next = p + 46 + nameLen + extraLen + commentLen;
     if (next > cd.length) throw damaged();
-    if (cd.readUInt16LE(p + 34) !== 0 && cd.readUInt16LE(p + 34) !== 0xffff) throw new Error("ZIP archives split over several files are not supported");
+    const disk = cd.readUInt16LE(p + 34);
+    if (disk !== 0 && disk !== 0xffff) throw new Error("ZIP archives split over several files are not supported");
+    const name = decodeName(cd.subarray(p + 46, p + 46 + nameLen), flags & FLAG_UTF8);
+    const lastCh = name.length ? name.charCodeAt(name.length - 1) : 0;
     const entry = {
       index,
-      name: decodeName(cd.subarray(p + 46, p + 46 + nameLen), flags & FLAG_UTF8),
+      name,
       size: cd.readUInt32LE(p + 24),
       csize: cd.readUInt32LE(p + 20),
       offset: cd.readUInt32LE(p + 42),
       method,
       crc: cd.readUInt32LE(p + 16),
       flags,
-      dir: false,
-      supported: false,
+      dir: lastCh === 47 || lastCh === 92,
+      supported: !(flags & FLAG_ENCRYPTED) && (method === STORED || method === DEFLATE),
     };
-    readZip64Extra(cd.subarray(p + 46 + nameLen, p + 46 + nameLen + extraLen), entry);
+    if (extraLen) readZip64Extra(cd.subarray(p + 46 + nameLen, p + 46 + nameLen + extraLen), entry);
     if (entry.offset + 30 > cdOffset) throw damaged();
-    entry.dir = /[/\\]$/.test(entry.name);
-    entry.supported = !(flags & FLAG_ENCRYPTED) && (method === STORED || method === DEFLATE);
-    entries.push(entry);
+    entries[index] = entry;
     p = next;
   }
   return entries;
@@ -279,23 +308,69 @@ function checker(e) {
   });
 }
 
-async function unpack(e, run, file, signal) {
-  const at = e.offset - run.offset;
-  const head = Buffer.alloc(30);
-  const fh = await fs.promises.open(run.path, "r");
-  try {
-    await fh.read(head, 0, 30, at);
-  } finally {
-    await fh.close();
+async function readExact(fh, buf, length, pos) {
+  let off = 0;
+  while (off < length) {
+    const { bytesRead } = await fh.read(buf, off, length - off, pos + off);
+    if (!bytesRead) break;
+    off += bytesRead;
   }
+  return off;
+}
+
+async function unpack(e, run, file, signal, fh) {
+  if (signal?.aborted) throw signal.reason || Object.assign(new Error("The operation was aborted"), { name: "AbortError" });
+  const at = e.offset - run.offset;
+  if (e.csize <= DIRECT_MAX && e.size <= DIRECT_MAX) {
+    // Read the local header and compressed payload in a single pread when the header fits in 256 bytes.
+    const want = Math.min(run.size - at, 30 + 256 + e.csize);
+    if (want < 30) throw new Error(`${e.name} is damaged in the archive`);
+    const chunk = Buffer.allocUnsafe(want);
+    await readExact(fh, chunk, want, at);
+    if (chunk.readUInt32LE(0) !== SIG.local) throw new Error(`${e.name} is damaged in the archive`);
+    const headerLen = 30 + chunk.readUInt16LE(26) + chunk.readUInt16LE(28);
+    const start = at + headerLen;
+    if (start + e.csize > run.size) throw new Error(`${e.name} is damaged in the archive`);
+    let raw;
+    if (!e.csize) {
+      raw = EMPTY_BUF;
+    } else if (headerLen + e.csize <= want) {
+      raw = chunk.subarray(headerLen, headerLen + e.csize);
+    } else {
+      raw = Buffer.allocUnsafe(e.csize);
+      await readExact(fh, raw, e.csize, start);
+    }
+    let out;
+    if (!e.csize) {
+      out = EMPTY_BUF;
+    } else if (e.method === DEFLATE) {
+      try {
+        out = await inflateRawAsync(raw, Math.max(1, e.size));
+      } catch (err) {
+        if (err.code === "ERR_BUFFER_TOO_LARGE") {
+          throw new Error(`${e.name} is damaged in the archive: it is bigger than the archive says`, { cause: err });
+        }
+        throw err;
+      }
+    } else {
+      out = raw;
+    }
+    if (out.length > e.size) throw new Error(`${e.name} is damaged in the archive: it is bigger than the archive says`);
+    if (out.length < e.size) throw new Error(`${e.name} is damaged in the archive: it is smaller than the archive says`);
+    if (zlib.crc32(out) !== e.crc) throw new Error(`${e.name} is damaged in the archive: its checksum does not match`);
+    await fs.promises.writeFile(file, out, { flag: "wx", signal });
+    return;
+  }
+  const head = Buffer.allocUnsafe(30);
+  await readExact(fh, head, 30, at);
   if (head.readUInt32LE(0) !== SIG.local) throw new Error(`${e.name} is damaged in the archive`);
   // The local header's extra field can differ in length from the one in the directory.
   const start = at + 30 + head.readUInt16LE(26) + head.readUInt16LE(28);
   if (start + e.csize > run.size) throw new Error(`${e.name} is damaged in the archive`);
   const steps = e.csize
-    ? [fs.createReadStream(run.path, { start, end: start + e.csize - 1 }), ...(e.method === DEFLATE ? [zlib.createInflateRaw()] : [])]
+    ? [fs.createReadStream(run.path, { start, end: start + e.csize - 1, highWaterMark: 256 * 1024 }), ...(e.method === DEFLATE ? [zlib.createInflateRaw()] : [])]
     : [Readable.from([])];
-  await pipeline([...steps, checker(e), fs.createWriteStream(file, { flags: "wx" })], { signal });
+  await pipeline([...steps, checker(e), fs.createWriteStream(file, { flags: "wx", highWaterMark: 256 * 1024 })], { signal });
 }
 
 // Unpacks a zip job's entries from its downloaded runs into dir and returns where they went:
@@ -303,7 +378,14 @@ async function unpack(e, run, file, signal) {
 // place: { clean(part), unique(path), mark(file) } from the manager.
 async function extract(j, { dir, signal, place }) {
   const { entries, archive } = j.zip;
-  const runOf = (e) => j.streams.find((st) => e.offset >= st.offset && e.offset < st.offset + st.size);
+  const streams = j.streams;
+  const runOf = (e) => {
+    for (let i = 0; i < streams.length; i++) {
+      const st = streams[i];
+      if (e.offset >= st.offset && e.offset < st.offset + st.size) return st;
+    }
+    return null;
+  };
   const single = entries.length === 1;
   let root = dir;
   const name = place.clean(archive.replace(/\.zip$/i, ""));
@@ -315,24 +397,99 @@ async function extract(j, { dir, signal, place }) {
     for (let k = 2; fs.existsSync(root); k++) root = path.join(dir, `${name} (${k})`);
     fs.mkdirSync(root);
   }
-  let file = "";
+  const handles = new Map(); // run.path -> FileHandle
+  const createdDirs = new Set([root]);
+  const ensureDir = (d) => {
+    if (createdDirs.has(d)) return;
+    fs.mkdirSync(d, { recursive: true });
+    createdDirs.add(d);
+  };
+  let singleFile = "";
   try {
-    for (const [k, e] of entries.entries()) {
+    // Open each run file once for the entire extraction instead of twice per entry.
+    for (let i = 0; i < streams.length; i++) {
+      const p = streams[i].path;
+      if (p && !handles.has(p)) handles.set(p, await fs.promises.open(p, "r"));
+    }
+
+    // Check whether entries have any colliding target paths so non-colliding archives can unpack in parallel.
+    const rawTargets = new Array(entries.length);
+    const seenLower = new Set();
+    let hasCollision = single;
+    for (let k = 0; k < entries.length; k++) {
       const parts = names[k];
-      file = place.unique(path.join(root, ...(single ? parts.slice(-1) : nested ? parts.slice(1) : parts)));
-      const rel = path.relative(root, file);
-      if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) throw new Error(`${e.name} would land outside the folder`);
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      await unpack(e, runOf(e), file, signal);
-      place.mark(file);
+      const raw = path.join(root, ...(single ? parts.slice(-1) : nested ? parts.slice(1) : parts));
+      rawTargets[k] = raw;
+      if (!hasCollision) {
+        const low = raw.toLowerCase();
+        if (seenLower.has(low)) hasCollision = true;
+        else seenLower.add(low);
+      }
+    }
+
+    if (hasCollision) {
+      for (let k = 0; k < entries.length; k++) {
+        const e = entries[k];
+        const file = place.unique(rawTargets[k]);
+        if (single) singleFile = file;
+        const rel = path.relative(root, file);
+        if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) throw new Error(`${e.name} would land outside the folder`);
+        ensureDir(path.dirname(file));
+        const run = runOf(e);
+        await unpack(e, run, file, signal, handles.get(run.path));
+        place.mark(file);
+      }
+    } else {
+      const files = new Array(entries.length);
+      for (let k = 0; k < entries.length; k++) {
+        const e = entries[k];
+        const file = place.unique(rawTargets[k]);
+        const rel = path.relative(root, file);
+        if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) throw new Error(`${e.name} would land outside the folder`);
+        ensureDir(path.dirname(file));
+        files[k] = file;
+      }
+      const ctrl = new AbortController();
+      const onAbort = () => ctrl.abort(signal.reason);
+      if (signal?.aborted) ctrl.abort(signal.reason);
+      else signal?.addEventListener("abort", onAbort, { once: true });
+      let next = 0;
+      let firstErr = null;
+      const worker = async () => {
+        while (!firstErr && next < entries.length) {
+          const k = next++;
+          const e = entries[k];
+          const run = runOf(e);
+          try {
+            await unpack(e, run, files[k], ctrl.signal, handles.get(run.path));
+          } catch (err) {
+            if (!firstErr) {
+              firstErr = err;
+              ctrl.abort(err);
+            }
+            return;
+          }
+        }
+      };
+      try {
+        await Promise.all(Array.from({ length: Math.min(EXTRACT_CONCURRENCY, entries.length) }, worker));
+      } finally {
+        signal?.removeEventListener("abort", onAbort);
+      }
+      if (firstErr) throw firstErr;
+      for (let k = 0; k < files.length; k++) place.mark(files[k]);
     }
   } catch (err) {
+    for (const fh of handles.values()) await fh.close().catch(() => {});
+    handles.clear();
     // The file or folder was new, so this removes nothing the user had.
     if (!single) fs.rmSync(root, { recursive: true, force: true });
-    else if (file) fs.rmSync(file, { force: true });
+    else if (singleFile) fs.rmSync(singleFile, { force: true });
     throw err;
+  } finally {
+    for (const fh of handles.values()) await fh.close().catch(() => {});
   }
-  return single ? file : root;
+  return single ? singleFile : root;
 }
 
 module.exports = { directoryOf, readDirectory, planRuns, readZip, zipView, chooseEntries, entryParts, extract, decodeName };
