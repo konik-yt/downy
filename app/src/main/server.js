@@ -117,7 +117,26 @@ function startServer({ manager, cache, settings, tools, prompts, actions, token,
             ytdlp: !!t.ytdlp, ffmpeg: !!t.ffmpeg, jsRuntime: !!t.jsRuntime,
           });
         }
-        if (path === "/api/downloads") return send(req, res, 200, { downloads: manager.list() });
+        if (path === "/api/downloads") {
+          const wantId = url.searchParams.get("id");
+          if (wantId) {
+            let row = null;
+            if (typeof manager.get === "function") {
+              const j = manager.get(wantId);
+              if (j) row = typeof manager._publicCached === "function" ? manager._publicCached(j) : manager.public(j);
+            } else {
+              row = manager.list().find((d) => d.id === wantId) || null;
+            }
+            return send(req, res, 200, { downloads: row ? [row] : [] });
+          }
+          const limParam = url.searchParams.get("limit");
+          if (limParam !== null) {
+            const limit = Math.max(0, Math.min(1000, Math.floor(Number(limParam) || 0)));
+            const rows = typeof manager.listRecent === "function" ? manager.listRecent(limit) : manager.list().slice(0, limit);
+            return send(req, res, 200, { downloads: rows });
+          }
+          return send(req, res, 200, { downloads: manager.list() });
+        }
         res.writeHead(404);
         return res.end();
       }

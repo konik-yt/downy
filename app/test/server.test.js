@@ -142,6 +142,10 @@ test("the extension can read status and downloads", async (t) => {
   assert.equal(res.headers["x-downy-extension"], "2.2.1");
   assert.deepEqual(res.json, { ok: true, version: 2, app: true, downloadDir: "D:\\Downy", ytdlp: true, ffmpeg: false, jsRuntime: true });
   assert.deepEqual((await ext("/api/downloads")).json, { downloads: [{ id: "a" }] });
+  assert.deepEqual((await ext("/api/downloads?id=a")).json, { downloads: [{ id: "a" }] });
+  assert.deepEqual((await ext("/api/downloads?id=missing")).json, { downloads: [] });
+  assert.deepEqual((await ext("/api/downloads?limit=1")).json, { downloads: [{ id: "a" }] });
+  assert.deepEqual((await ext("/api/downloads?limit=0")).json, { downloads: [] });
   assert.deepEqual(calls[0], ["extensionSeen", "2.2.1"]);
   assert.equal((await ext("/api/nothing")).status, 404);
 });

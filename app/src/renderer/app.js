@@ -20,6 +20,7 @@ const state = {
   refocus: null, // the element to focus again after a keyboard move
   run: null, // { ids, started, result }: the files that ran since the line was last empty
   batchList: [], // batches built from the downloads, newest first
+  batchById: new Map(), // batch id -> batch object
   batchPos: new Map(), // download id -> { k, n, next }: its place in its batch
   batchStates: new Map(), // batch id -> its state at the last render, to notice when one finishes
   select: null, // { ids, anchor } while picking files
@@ -120,11 +121,14 @@ function makeTabs() {
   for (const b of $("tabs").querySelectorAll(".tab")) resized.observe(b);
 }
 
-function renderTabs() {
+function renderTabs(snap) {
   const bar = $("tabs");
+  const counts = snap
+    ? { downloads: snap.activeCount, done: snap.done.length, failed: snap.failed.length }
+    : null;
   for (const b of bar.querySelectorAll(".tab")) {
     const t = TABS.find((x) => x.id === b.dataset.tab);
-    const n = state.downloads.filter(t.test).length;
+    const n = counts ? counts[t.id] : state.downloads.filter(t.test).length;
     const count = b.lastChild;
     roll(count, n ? String(n) : "");
     count.className = "n" + (n && t.tone ? " " + t.tone : "");
@@ -180,27 +184,46 @@ const inFolder = (d, key) => folderOf(d) === key || folderOf(d).startsWith(key +
 // The folders finished files are in, as the disk has them: Downloads, then YouTube and
 // Videos with one folder per format, then folders picked in the confirm window.
 function folderKeys(done, counted = done) {
-  const fc = {};
-  for (const d of done) {
-    const dir = folderOf(d);
+  const fc = Object.create(null);
+  for (let i = 0; i < done.length; i++) {
+    const dir = folderOf(done[i]);
     fc[dir] = (fc[dir] || 0) + 1;
+  }
+  let cc = fc;
+  if (counted !== done) {
+    cc = Object.create(null);
+    for (let i = 0; i < counted.length; i++) {
+      const dir = folderOf(counted[i]);
+      cc[dir] = (cc[dir] || 0) + 1;
+    }
   }
   const known = new Set(["Downloads", "Other"]);
   const order = (name) => {
     const m = /^(\d+)p$/.exec(name);
     return m ? -Number(m[1]) : name === "MP3" ? 1 : 2;
   };
+  const fcKeys = Object.keys(fc);
   const keys = [];
   if (fc.Downloads) keys.push("Downloads");
   for (const g of VIDEO_GROUPS) {
-    const subs = Object.keys(fc).filter((k) => k.startsWith(g + "/")).map((k) => k.slice(g.length + 1))
+    const prefix = g + "/";
+    const subs = fcKeys.filter((k) => k.startsWith(prefix)).map((k) => k.slice(prefix.length))
       .sort((a, b) => order(a) - order(b) || a.localeCompare(b));
-    keys.push(...subs.map((f) => `${g}/${f}`));
+    for (let i = 0; i < subs.length; i++) keys.push(`${g}/${subs[i]}`);
     if (fc[g]) keys.push(g);
   }
-  keys.push(...Object.keys(fc).filter((k) => !k.includes("/") && !known.has(k) && !VIDEO_GROUPS.includes(k)).sort((a, b) => a.localeCompare(b)));
+  keys.push(...fcKeys.filter((k) => !k.includes("/") && !known.has(k) && !VIDEO_GROUPS.includes(k)).sort((a, b) => a.localeCompare(b)));
   if (fc.Other) keys.push("Other");
-  return keys.map((k) => ({ key: k, count: counted.filter((d) => inFolder(d, k)).length }));
+  const ccKeys = Object.keys(cc);
+  return keys.map((k) => {
+    const prefix = k + "/";
+    let count = cc[k] || 0;
+    for (let i = 0; i < ccKeys.length; i++) {
+      const dir = ccKeys[i];
+      if (dir !== k && dir.startsWith(prefix)) count += cc[dir];
+    }
+    return { key: k, count };
+  });
 }
 
 // ------------------------------------------------------------------ search
@@ -208,16 +231,20 @@ function folderKeys(done, counted = done) {
 const searchCache = new Map();
 
 function fieldsOf(d) {
-  const dir = folderOf(d);
-  const key = [d.title, d.filename, d.url, dir].join("\n");
   let entry = searchCache.get(d.id);
+  if (entry && entry.ref === d) return entry.fields;
+  const dir = folderOf(d);
+  const key = `${d.title}\n${d.filename}\n${d.url}\n${dir}`;
   if (!entry || entry.key !== key) {
     entry = {
+      ref: d,
       key,
       fields: [d.title, d.filename, siteOf(d.url), savedIn(d), folderLabel(dir)]
         .map((s) => (s || "").toLocaleLowerCase()),
     };
     searchCache.set(d.id, entry);
+  } else {
+    entry.ref = d;
   }
   return entry.fields;
 }
@@ -259,30 +286,40 @@ function markText(parent, text, terms) {
 
 // ------------------------------------------------------------------- list
 
-// Today's and yesterday's date strings, made once a second instead of once per row.
-let dayKeys = { at: 0, today: "", yesterday: "" };
+// Local-midnight boundaries, refreshed once a second so date checks are numeric comparisons.
+let dayBounds = { at: 0, yesterdayStart: 0, todayStart: 0, tomorrowStart: 0, dayAfterStart: 0, year: 0 };
 function days() {
   const now = Date.now();
-  if (now - dayKeys.at > 1000) {
-    const y = new Date(now);
-    y.setDate(y.getDate() - 1);
-    dayKeys = { at: now, today: new Date(now).toDateString(), yesterday: y.toDateString() };
+  if (now - dayBounds.at > 1000 || now >= dayBounds.tomorrowStart) {
+    const d = new Date(now);
+    const y = d.getFullYear(), m = d.getMonth(), day = d.getDate();
+    dayBounds = {
+      at: now,
+      yesterdayStart: new Date(y, m, day - 1).getTime(),
+      todayStart: new Date(y, m, day).getTime(),
+      tomorrowStart: new Date(y, m, day + 1).getTime(),
+      dayAfterStart: new Date(y, m, day + 2).getTime(),
+      year: y,
+    };
   }
-  return dayKeys;
+  return dayBounds;
 }
-const isToday = (ts) => !!ts && new Date(ts).toDateString() === days().today;
-// Making an Intl formatter costs far more than using one, and the Finished list formats a date on every row.
-const formatters = new Map();
-function formatDate(ts, opts) {
-  const key = JSON.stringify(opts);
-  if (!formatters.has(key)) formatters.set(key, new Intl.DateTimeFormat([], opts));
-  return formatters.get(key).format(ts);
-}
-function isTomorrow(ts) {
-  const t = new Date();
-  t.setDate(t.getDate() + 1);
-  return !!ts && new Date(ts).toDateString() === t.toDateString();
-}
+const isToday = (ts) => {
+  if (!ts) return false;
+  const b = days();
+  return ts >= b.todayStart && ts < b.tomorrowStart;
+};
+const isTomorrow = (ts) => {
+  if (!ts) return false;
+  const b = days();
+  return ts >= b.tomorrowStart && ts < b.dayAfterStart;
+};
+// Pre-built Intl formatters avoid recreating formatters or stringifying options on every row.
+const FMT_CLOCK = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit" });
+const FMT_DAY_THIS_YEAR = new Intl.DateTimeFormat([], { weekday: "long", day: "numeric", month: "long" });
+const FMT_DAY_OTHER_YEAR = new Intl.DateTimeFormat([], { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+const FMT_SHORT_THIS_YEAR = new Intl.DateTimeFormat([], { day: "numeric", month: "short" });
+const FMT_SHORT_OTHER_YEAR = new Intl.DateTimeFormat([], { day: "numeric", month: "short", year: "numeric" });
 const byOrder = (a, b) => (a.order ?? a.created) - (b.order ?? b.created) || a.created - b.created;
 const newest = (a, b) => (b.finished || b.created) - (a.finished || a.created);
 // Running and paused files get a row with the segment bar. Waiting, finished and failed ones a 46px row.
@@ -316,66 +353,142 @@ function savePrefs() {
 
 // "Today", "Yesterday", then "Monday 9 November".
 function dayLabel(ts) {
+  const b = days();
+  if (ts >= b.todayStart && ts < b.tomorrowStart) return "Today";
+  if (ts >= b.yesterdayStart && ts < b.todayStart) return "Yesterday";
   const d = new Date(ts);
-  if (isToday(ts)) return "Today";
-  if (d.toDateString() === days().yesterday) return "Yesterday";
-  return formatDate(d, { weekday: "long", day: "numeric", month: "long", year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
+  return (d.getFullYear() === b.year ? FMT_DAY_THIS_YEAR : FMT_DAY_OTHER_YEAR).format(d);
 }
 
 const batchGroup = (b) => ({ id: `batch-${b.id}`, key: "batch", batch: b, label: b.label, items: b.files });
 // Batches that are over but have failed files stay in Downloads until they are retried or dismissed.
 const batchShown = (b) => b.state !== "finished" || b.failed > 0;
 // Failed files of the current or last run, outside batches, stay in Downloads too.
-const runFailed = () => state.downloads.filter((d) => d.status === "error" && !d.batch && state.run?.ids.has(d.id)).sort(newest);
+const runFailed = (snap) => {
+  if (!state.run) return [];
+  const src = snap ? snap.failed : state.downloads;
+  const out = [];
+  for (let i = 0; i < src.length; i++) {
+    const d = src[i];
+    if (d.status === "error" && !d.batch && state.run.ids.has(d.id)) out.push(d);
+  }
+  return out.sort(newest);
+};
 
-// The view of the main column: "busy" and "idle" are the Downloads tab with or without files to run.
-function viewOf() {
-  if (state.tab !== "downloads") return state.tab;
-  return state.downloads.some(isActive) ? "busy" : "idle";
+// Partition state.downloads once per render instead of scanning the full list for every widget.
+function snapshot() {
+  const b = days();
+  const live = [];
+  const running = [];
+  const queued = [];
+  const paused = [];
+  const scheduled = [];
+  const done = [];
+  const failed = [];
+  const todayDone = [];
+  let activeCount = 0;
+  const list = state.downloads;
+  for (let i = 0; i < list.length; i++) {
+    const d = list[i];
+    const st = d.status;
+    if (st === "done") {
+      done.push(d);
+      if (d.finished && d.finished >= b.todayStart && d.finished < b.tomorrowStart) todayDone.push(d);
+    } else if (st === "error" || st === "cancelled") {
+      failed.push(d);
+    } else if (st === "downloading") {
+      live.push(d);
+      running.push(d);
+      activeCount++;
+    } else if (st === "merging" || st === "converting") {
+      live.push(d);
+      activeCount++;
+    } else if (st === "queued") {
+      queued.push(d);
+      activeCount++;
+    } else if (st === "paused") {
+      paused.push(d);
+      activeCount++;
+    } else if (st === "scheduled") {
+      scheduled.push(d);
+      activeCount++;
+    }
+  }
+  return { live, running, queued, paused, scheduled, done, failed, todayDone, activeCount };
 }
 
-function groups(view) {
+// The view of the main column: "busy" and "idle" are the Downloads tab with or without files to run.
+function viewOf(snap) {
+  if (state.tab !== "downloads") return state.tab;
+  return (snap ? snap.activeCount > 0 : state.downloads.some(isActive)) ? "busy" : "idle";
+}
+
+function groups(view, snap) {
   if (view === "done") {
     const match = searching();
-    const items = state.downloads.filter((d) => d.status === "done" && (!state.folder || inFolder(d, state.folder)) && (!match || found(d))).sort(newest);
-    const days = new Map();
-    for (const d of items) {
-      const k = new Date(d.finished || d.created).toDateString();
-      if (!days.has(k)) days.set(k, []);
-      days.get(k).push(d);
+    const src = snap ? snap.done : state.downloads.filter((d) => d.status === "done");
+    const items = [];
+    for (let i = 0; i < src.length; i++) {
+      const d = src[i];
+      if ((!state.folder || inFolder(d, state.folder)) && (!match || found(d))) items.push(d);
     }
-    return [...days.values()].map((list) => ({ id: `day-${list[0].finished || list[0].created}`, key: "day", label: dayLabel(list[0].finished || list[0].created), items: list }));
+    items.sort(newest);
+    // Items are sorted newest first, so consecutive rows share a local calendar day.
+    const out = [];
+    let curStart = 0;
+    let curEnd = 0;
+    let curList = null;
+    for (let i = 0; i < items.length; i++) {
+      const d = items[i];
+      const ts = d.finished || d.created;
+      if (!curList || ts < curStart || ts >= curEnd) {
+        const dt = new Date(ts);
+        const y = dt.getFullYear(), m = dt.getMonth(), day = dt.getDate();
+        curStart = new Date(y, m, day).getTime();
+        curEnd = new Date(y, m, day + 1).getTime();
+        curList = [d];
+        out.push({ id: `day-${ts}`, key: "day", label: dayLabel(ts), items: curList });
+      } else {
+        curList.push(d);
+      }
+    }
+    return out;
   }
   if (view === "failed") {
-    const items = state.downloads.filter((d) => FAILED.has(d.status)).sort(newest);
+    const items = (snap ? [...snap.failed] : state.downloads.filter((d) => FAILED.has(d.status))).sort(newest);
     return items.length ? [{ id: "failed", key: "failed", label: "Failed", plain: true, items }] : [];
   }
-  const loose = (test, sort) => state.downloads.filter((d) => !d.batch && test(d)).sort(sort);
   const shown = state.batchList.filter(batchShown);
   if (view === "busy") {
     // One list, no headings: running batches, running and paused files, waiting files, scheduled files, then what failed.
+    const fullItems = snap
+      ? [...snap.live, ...snap.paused].filter((d) => !d.batch).sort(byOrder)
+      : state.downloads.filter((d) => !d.batch && isFull(d)).sort(byOrder);
+    const waitItems = (snap ? snap.queued : state.downloads.filter((d) => d.status === "queued")).filter((d) => !d.batch).sort(byOrder);
+    const schItems = (snap ? snap.scheduled : state.downloads.filter((d) => d.status === "scheduled")).filter((d) => !d.batch).sort(byOrder);
     return [
       ...shown.filter((b) => b.state === "running").map(batchGroup),
-      { id: "live", key: "live", items: loose(isFull, byOrder) },
-      { id: "waiting", key: "waiting", items: loose((d) => d.status === "queued", byOrder) },
-      { id: "scheduled", key: "scheduled", label: scheduleHeading(), items: loose((d) => d.status === "scheduled", byOrder) },
+      { id: "live", key: "live", items: fullItems },
+      { id: "waiting", key: "waiting", items: waitItems },
+      { id: "scheduled", key: "scheduled", label: scheduleHeading(), items: schItems },
       ...shown.filter((b) => b.state !== "running").map(batchGroup),
-      { id: "run-failed", key: "run-failed", items: runFailed() },
+      { id: "run-failed", key: "run-failed", items: runFailed(snap) },
     ].filter((g) => g.items.length);
   }
   // A file shows once: files of a batch still on screen stay in the batch.
   const inShown = new Set(shown.map((b) => b.id));
-  const today = state.downloads.filter((d) => d.status === "done" && isToday(d.finished) && !inShown.has(d.batch)).sort(newest);
+  const todaySrc = snap ? snap.todayDone : state.downloads.filter((d) => d.status === "done" && isToday(d.finished));
+  const today = todaySrc.filter((d) => !inShown.has(d.batch)).sort(newest);
   return [
     ...shown.map(batchGroup),
-    { id: "run-failed", key: "run-failed", label: "Didn't finish", items: runFailed() },
+    { id: "run-failed", key: "run-failed", label: "Didn't finish", items: runFailed(snap) },
     { id: "today", key: "today", label: "Finished today", items: today.slice(0, TODAY_SHOW), all: today },
   ].filter((g) => g.items.length);
 }
 
 // ---------------------------------------------------------------- batches
 
-const clock = (ts) => formatDate(new Date(ts), { hour: "2-digit", minute: "2-digit" });
+const clock = (ts) => FMT_CLOCK.format(ts);
 
 function scheduleWhen(sch = state.schedule) {
   if (!sch) return "Scheduled";
@@ -394,40 +507,71 @@ function scheduleHeading() {
 // Batches come from the batch fields on each file, newest first.
 function buildBatches() {
   const map = new Map();
-  for (const d of state.downloads) {
+  const list = state.downloads;
+  for (let i = 0; i < list.length; i++) {
+    const d = list[i];
     if (!d.batch) continue;
-    if (!map.has(d.batch)) map.set(d.batch, { id: d.batch, at: d.batchAt, files: [] });
-    map.get(d.batch).files.push(d);
+    let b = map.get(d.batch);
+    if (!b) {
+      b = { id: d.batch, at: d.batchAt, files: [] };
+      map.set(d.batch, b);
+    }
+    b.files.push(d);
   }
   state.batchPos = new Map();
-  state.batchList = [...map.values()].map((b) => {
+  state.batchById = map;
+  const batches = [];
+  for (const b of map.values()) {
     b.files.sort((x, y) => x.batchIndex - y.batchIndex);
-    const count = (test) => b.files.filter(test).length;
-    b.saved = count((d) => d.status === "done");
-    b.failed = count((d) => d.status === "error");
-    b.cancelled = count((d) => d.status === "cancelled");
-    b.waiting = count((d) => d.status === "queued");
-    b.paused = count((d) => d.status === "paused");
-    b.scheduled = count((d) => d.status === "scheduled");
-    b.live = b.files.filter((d) => LIVE.has(d.status));
-    b.mode = b.files[0].batchMode === "all" ? "all" : "one";
-    b.state = b.live.length || b.waiting ? "running" : b.paused ? "paused" : b.scheduled ? "scheduled" : "finished";
+    let saved = 0, failed = 0, cancelled = 0, waiting = 0, paused = 0, scheduled = 0;
+    const live = [];
+    let next = null;
+    const mode = b.files[0].batchMode === "all" ? "all" : "one";
+    for (let i = 0; i < b.files.length; i++) {
+      const d = b.files[i];
+      const st = d.status;
+      if (st === "done") saved++;
+      else if (st === "error") failed++;
+      else if (st === "cancelled") cancelled++;
+      else if (st === "queued") {
+        waiting++;
+        if (mode === "one" && !next) next = d;
+      } else if (st === "paused") paused++;
+      else if (st === "scheduled") scheduled++;
+      else if (LIVE.has(st)) live.push(d);
+    }
+    b.saved = saved;
+    b.failed = failed;
+    b.cancelled = cancelled;
+    b.waiting = waiting;
+    b.paused = paused;
+    b.scheduled = scheduled;
+    b.live = live;
+    b.mode = mode;
+    b.state = live.length || waiting ? "running" : paused ? "paused" : scheduled ? "scheduled" : "finished";
     const { label, cut } = batchName(b.files);
     b.label = label;
     b.short = (d) => (cut ? d.title.slice(cut) : d.title);
-    const next = b.mode === "one" && b.files.find((d) => d.status === "queued");
-    b.files.forEach((d, k) => state.batchPos.set(d.id, { k: k + 1, n: b.files.length, next: d === next }));
-    return b;
-  }).sort((x, y) => y.at - x.at);
+    for (let k = 0; k < b.files.length; k++) {
+      const d = b.files[k];
+      state.batchPos.set(d.id, { k: k + 1, n: b.files.length, next: d === next });
+    }
+    batches.push(b);
+  }
+  batches.sort((x, y) => y.at - x.at);
+  state.batchList = batches;
 
   // A batch that just ended says so once. Batches that were already over at startup don't.
-  for (const b of state.batchList) {
+  for (let i = 0; i < batches.length; i++) {
+    const b = batches[i];
     const was = state.batchStates.get(b.id);
     if (was && was !== "finished" && b.state === "finished" && (b.saved || b.failed)) {
       toast(`${b.label} finished. ${b.saved} saved${b.failed ? `, ${b.failed} failed` : ""}`, false);
     }
   }
-  state.batchStates = new Map(state.batchList.map((b) => [b.id, b.state]));
+  const nextStates = new Map();
+  for (let i = 0; i < batches.length; i++) nextStates.set(batches[i].id, batches[i].state);
+  state.batchStates = nextStates;
 }
 
 // Opens the folder the batch saved into, or the download folder when its files went to several places.
@@ -452,7 +596,7 @@ function showBatch(id) {
 // ------------------------------------------------------------- picking files
 
 // Files of a batch that is still going stay in it.
-const canPick = (d) => PICKABLE.has(d.status) && !(d.batch && state.batchList.find((b) => b.id === d.batch)?.state !== "finished");
+const canPick = (d) => PICKABLE.has(d.status) && !(d.batch && state.batchById.get(d.batch)?.state !== "finished");
 
 // Pickable files in the order the list shows them, for shift click ranges.
 function pickOrder() {
@@ -558,9 +702,9 @@ function trackSpeed() {
 // file gets an even share of the current speed, and a waiting file takes the first slot to
 // free up. A file with no known size stops the estimate there. A batch keeps to one slot,
 // so its files queue up behind each other there.
-function estimate() {
-  const live = state.downloads.filter((d) => LIVE.has(d.status));
-  const running = live.filter((d) => d.status === "downloading");
+function estimate(snap) {
+  const live = snap ? snap.live : state.downloads.filter((d) => LIVE.has(d.status));
+  const running = snap ? snap.running : live.filter((d) => d.status === "downloading");
   const starts = new Map();
   const batches = new Map(); // batch id -> seconds until its last file is done
   if (!state.speed || !running.length) return { starts, batches, done: null };
@@ -573,7 +717,7 @@ function estimate() {
   live.forEach((d, k) => serial(d) && slotOf.set(d.batch, k));
   const until = (id, s) => batches.set(id, Math.max(batches.get(id) ?? 0, s));
   const earliest = () => free.reduce((best, t, k) => (t < free[best] ? k : best), 0);
-  const queued = state.downloads.filter((x) => x.status === "queued")
+  const queued = (snap ? [...snap.queued] : state.downloads.filter((x) => x.status === "queued"))
     .sort((a, b) => (a.batch && a.batch === b.batch ? a.batchIndex - b.batchIndex : byOrder(a, b)));
   for (const d of queued) {
     const k = serial(d) && slotOf.has(d.batch) ? slotOf.get(d.batch) : earliest();
@@ -588,7 +732,7 @@ function estimate() {
     if (d.batch) until(d.batch, free[k]);
   }
   // A batch ends when its last file does, running or waiting.
-  for (const d of live) if (d.batch) until(d.batch, free[live.indexOf(d)]);
+  for (let k = 0; k < live.length; k++) if (live[k].batch) until(live[k].batch, free[k]);
   for (const [id, s] of batches) if (!isFinite(s)) batches.delete(id);
   const done = Math.max(...free);
   return { starts, batches, done: isFinite(done) ? done : null };
@@ -615,21 +759,22 @@ const place = (n) => (n === 1 ? "Next in line" : `${n}${suffix(n)} in line`);
 // The time column of a finished row: the time today, then "Yesterday", then the date.
 function shortWhen(ts) {
   if (!ts) return "";
+  const b = days();
+  if (ts >= b.todayStart && ts < b.tomorrowStart) return FMT_CLOCK.format(ts);
+  if (ts >= b.yesterdayStart && ts < b.todayStart) return "Yesterday";
   const d = new Date(ts);
-  if (isToday(ts)) return clock(ts);
-  if (d.toDateString() === days().yesterday) return "Yesterday";
-  return formatDate(d, { day: "numeric", month: "short", year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
+  return (d.getFullYear() === b.year ? FMT_SHORT_THIS_YEAR : FMT_SHORT_OTHER_YEAR).format(d);
 }
 
 // ---------------------------------------------------------------- status
 
 // The totals over the list, written on the sky: what runs, how long it takes, one bar for all of it.
 // The files of the run stay on the bar until the line empties, so the bar fills from left to right.
-function renderStatus(view, est) {
-  const live = state.downloads.filter((d) => LIVE.has(d.status));
-  const waiting = state.downloads.filter((d) => d.status === "queued");
-  const paused = state.downloads.filter((d) => d.status === "paused");
-  const scheduled = state.downloads.filter((d) => d.status === "scheduled");
+function renderStatus(view, est, snap) {
+  const live = snap.live;
+  const waiting = snap.queued;
+  const paused = snap.paused;
+  const scheduled = snap.scheduled;
   if (live.length || waiting.length) {
     if (!state.run || state.run.result) state.run = { ids: new Set(), started: Date.now(), result: null };
     for (const d of [...live, ...waiting]) state.run.ids.add(d.id);
@@ -738,14 +883,14 @@ function renderStrip(bar, list) {
 // --------------------------------------------------------- tops and feet
 
 // The top of the Finished and Failed tabs: a title, the totals, buttons, and on Finished the folders.
-function renderViewHead(view) {
+function renderViewHead(view, snap) {
   const head = $("viewHead");
   head.hidden = view !== "done" && view !== "failed";
   if (head.hidden) return;
-  const done = state.downloads.filter((d) => d.status === "done");
+  const done = snap.done;
   const match = searching();
-  const folderDone = view === "done" ? done.filter((d) => !state.folder || inFolder(d, state.folder)) : [];
-  const items = view === "done" ? (match ? folderDone.filter(found) : folderDone) : state.downloads.filter((d) => FAILED.has(d.status));
+  const folderDone = view === "done" ? (state.folder ? done.filter((d) => inFolder(d, state.folder)) : done) : [];
+  const items = view === "done" ? (match ? folderDone.filter(found) : folderDone) : snap.failed;
   $("viewTitle").textContent = view === "done" ? (state.folder ? folderLabel(state.folder) : "Finished") : "Failed";
   const bytes = view === "done" ? sum(items, (d) => d.expected) : 0;
   if (view === "done" && match) {
@@ -818,14 +963,18 @@ function setActs(box, a) {
 }
 
 // Under the list while files run: what finished today, and a way to pick files for a batch.
-function renderFoot(view) {
+function renderFoot(view, snap, gs) {
   const foot = $("foot");
-  const today = state.downloads.filter((d) => d.status === "done" && isToday(d.finished));
-  const pickable = view === "busy" && !state.select ? groups(view).flatMap((g) => g.items).filter(canPick) : [];
+  if (view !== "busy") {
+    foot.hidden = true;
+    return;
+  }
+  const today = snap.todayDone;
+  const pickable = !state.select ? gs.flatMap((g) => g.items).filter(canPick) : [];
   // With files running, Resume all is not on the status, so paused files get it here.
-  const running = state.downloads.some((d) => LIVE.has(d.status) || d.status === "queued");
-  const paused = running && !state.select ? state.downloads.filter((d) => d.status === "paused").length : 0;
-  foot.hidden = view !== "busy" || (!today.length && pickable.length < 2 && !paused);
+  const running = snap.live.length > 0 || snap.queued.length > 0;
+  const paused = running && !state.select ? snap.paused.length : 0;
+  foot.hidden = !today.length && pickable.length < 2 && !paused;
   if (foot.hidden) return;
   const sig = `${today.length}|${sum(today, (d) => d.expected)}|${pickable.length > 1}|${paused}`;
   foot._pick = pickable;
@@ -935,17 +1084,17 @@ function render() {
     for (const id of state.select.ids) if (!ok.has(id)) state.select.ids.delete(id);
     if (!state.downloads.length) state.select = null;
   }
-  const view = viewOf();
+  const snap = snapshot();
+  const view = viewOf(snap);
   const main = $("main");
   main.dataset.view = view;
-  const est = estimate();
-  renderTabs();
-  renderStatus(view, est);
-  renderViewHead(view);
+  const est = estimate(snap);
+  const gs = groups(view, snap);
+  renderTabs(snap);
+  renderStatus(view, est, snap);
+  renderViewHead(view, snap);
   renderSelbar();
-  renderFoot(view);
-
-  const gs = groups(view);
+  renderFoot(view, snap, gs);
   const list = $("list");
   // While files run, everything is one list. Elsewhere each section has a heading and its own panel.
   const joined = view === "busy";
@@ -1267,6 +1416,31 @@ function makeMini(d) {
 
 // ctx.place is the row's place in its section, ctx.start the seconds until a waiting file starts.
 function updateMini(r, d, ctx) {
+  const highlight = searching() && d.status === "done";
+  const marks = highlight ? state.terms.join(" ") : "";
+  const selOn = !!state.select && canPick(d);
+  const selChecked = selOn && state.select.ids.has(d.id);
+  const schSig = d.status === "scheduled" ? `${state.schedule?.running ? 1 : 0}|${state.schedule?.next || ""}|${state.schedule?.start || ""}` : "";
+  const dayStamp = d.status === "done" ? days().todayStart : 0;
+  if (
+    r.lastD === d
+    && r.lastPlace === ctx.place
+    && r.lastStart === ctx.start
+    && r.lastMarks === marks
+    && r.lastSel === (selOn ? (selChecked ? 2 : 1) : 0)
+    && r.lastSch === schSig
+    && r.lastDay === dayStamp
+    && r.lastSelecting === !!state.select
+  ) return;
+  r.lastD = d;
+  r.lastPlace = ctx.place;
+  r.lastStart = ctx.start;
+  r.lastMarks = marks;
+  r.lastSel = selOn ? (selChecked ? 2 : 1) : 0;
+  r.lastSch = schSig;
+  r.lastDay = dayStamp;
+  r.lastSelecting = !!state.select;
+
   r.el.dataset.status = d.status;
   const movable = d.status === "queued" && !d.batch && !state.select;
   r.el.draggable = movable;
@@ -1276,8 +1450,6 @@ function updateMini(r, d, ctx) {
   else r.el.removeAttribute("aria-description");
   paintPick(r, d);
   paintThumbOnce(r, d);
-  const highlight = searching() && d.status === "done";
-  const marks = highlight ? state.terms.join(" ") : "";
   const sig = [d.status, d.title].join("|");
   if (r.sig !== sig) {
     r.sig = sig;
@@ -2010,7 +2182,7 @@ function tabOf(d) {
 
 // Opens the tab and the section that hold a download, so a new or focused download is never hidden.
 function reveal(id) {
-  const d = state.downloads.find((x) => x.id === id);
+  const d = state.byId.get(id) || state.downloads.find((x) => x.id === id);
   if (!d) return;
   if (state.tab !== tabOf(d) || state.folder) openTab(tabOf(d));
   const g = groups(viewOf()).find((x) => x.items.some((y) => y.id === id));
@@ -2043,7 +2215,7 @@ const formatRateValue = (bytes, unit) => (bytes / RATE_UNITS[unit]).toFixed(2).r
 let limitTargetId = null;
 
 function openLimitDialog(id) {
-  const d = state.downloads.find((x) => x.id === id);
+  const d = state.byId.get(id) || state.downloads.find((x) => x.id === id);
   if (!d) return;
   limitTargetId = id;
   const form = $("limitForm");

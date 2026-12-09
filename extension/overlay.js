@@ -323,7 +323,7 @@
       clearTimeout(this.pollTimer);
       const id = this.activeId;
       if (!id) return;
-      const res = await send({ type: "list" });
+      const res = await send({ type: "list", id });
       if (id !== this.activeId) return;
       const d = res?.ok && res.data.downloads.find((x) => x.id === id);
       if (!d) {

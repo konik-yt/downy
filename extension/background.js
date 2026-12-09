@@ -23,7 +23,8 @@ async function call(path, body, retry = true) {
   let res;
   try {
     const headers = { "X-Downy-Token": token };
-    res = await fetch(`${BASE}${path}?ext=${encodeURIComponent(VERSION)}`, body === undefined ? { headers } : {
+    const sep = path.includes("?") ? "&" : "?";
+    res = await fetch(`${BASE}${path}${sep}ext=${encodeURIComponent(VERSION)}`, body === undefined ? { headers } : {
       method: "POST",
       headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -90,7 +91,10 @@ async function handle(msg) {
     case "status": return call("/api/status");
     case "formats": return call("/api/formats", { url: msg.url, cookies: await pageCookies(msg.url) });
     case "download": return call("/api/download", { url: msg.url, option: msg.option });
-    case "list": return call("/api/downloads");
+    case "list": {
+      const qs = msg.id ? `?id=${encodeURIComponent(msg.id)}` : msg.limit ? `?limit=${encodeURIComponent(msg.limit)}` : "";
+      return call(`/api/downloads${qs}`);
+    }
     case "prompt": return call("/api/prompt", { id: msg.id });
     case "cancel": return call("/api/cancel", { id: msg.id });
     case "pause": return call("/api/pause", { id: msg.id });
@@ -182,9 +186,9 @@ async function grab(tabId) {
   if (!links.length) throw new Error("This page has no links to files.");
   const origins = [...new Set(links.map((l) => new URL(l.url).origin))].slice(0, 50);
   const cookies = {};
-  for (const origin of origins) {
-    const header = await cookieHeader(origin + "/");
-    if (header) cookies[origin] = header;
+  const headers = await Promise.all(origins.map((origin) => cookieHeader(origin + "/")));
+  for (let i = 0; i < origins.length; i++) {
+    if (headers[i]) cookies[origins[i]] = headers[i];
   }
   return call("/api/grab", { page: { url: tab.url, title: tab.title || "" }, links, cookies, userAgent: navigator.userAgent });
 }
@@ -221,7 +225,10 @@ async function takeOver(item) {
     return false;
   }
   await chrome.downloads.pause(item.id).catch(() => {});
-  const [now] = await chrome.downloads.search({ id: item.id });
+  const [[now], cookies] = await Promise.all([
+    chrome.downloads.search({ id: item.id }),
+    cookieHeader(url),
+  ]);
   if (!now || now.state === "complete") return false;
   try {
     await call("/api/file", {
@@ -229,7 +236,7 @@ async function takeOver(item) {
       filename: (item.filename || "").split(/[\\/]/).pop(),
       referrer: item.referrer || "",
       mime: item.mime || "",
-      cookies: await cookieHeader(url),
+      cookies,
       userAgent: navigator.userAgent,
     });
   } catch {

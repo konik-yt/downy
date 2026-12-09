@@ -4,13 +4,16 @@
 // ["1080p", "MP3", "720p"] -> "1080p, MP3 and 720p"
 const joinAnd = (list) => (list.length < 2 ? list.join("") : `${list.slice(0, -1).join(", ")} and ${list.at(-1)}`);
 
+const dupeTimeFmt = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit" });
+const dupeDateFmt = new Intl.DateTimeFormat([], { day: "numeric", month: "short" });
+
 // "today at 14:05", "yesterday" or "on 2 Dec".
 function savedWhen(ts, now = Date.now()) {
   if (!ts) return "";
   const day = new Date(ts).toDateString();
-  if (day === new Date(now).toDateString()) return `today at ${new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+  if (day === new Date(now).toDateString()) return `today at ${dupeTimeFmt.format(ts)}`;
   if (day === new Date(now - 86400000).toDateString()) return "yesterday";
-  return `on ${new Date(ts).toLocaleDateString([], { day: "numeric", month: "short" })}`;
+  return `on ${dupeDateFmt.format(ts)}`;
 }
 
 function liveState(d) {

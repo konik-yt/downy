@@ -60,6 +60,7 @@ test("duplicates finds every format of a YouTube video, newest first, and haveVi
   const found = m.duplicates({ url: "https://youtu.be/abc123?si=share" });
   assert.deepEqual(found.map((d) => d.label), ["MP3", "1080p"]);
   assert.deepEqual(m.haveVideos(["abc123", "zzz999", "nope"]), ["abc123"]);
+  assert.deepEqual([...m.haveUrls(["https://youtu.be/abc123", "https://www.youtube.com/watch?v=zzz999", "https://example.com/nope"])], ["https://youtu.be/abc123"]);
 });
 
 test("dupeNote says what Downy already has and when", () => {

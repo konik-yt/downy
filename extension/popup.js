@@ -22,7 +22,7 @@ const STATUS = {
 };
 
 async function refresh() {
-  const res = await send({ type: "list" });
+  const res = await send({ type: "list", limit: 6 });
   const list = $("list"), status = $("status");
   if (!res?.ok) {
     status.className = "bad"; status.textContent = "Not running";

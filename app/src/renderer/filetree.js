@@ -4,11 +4,14 @@
 // files: [{ i, name, size, why }] where i is the entry's index in the archive and why, when
 // set, says why the file can't be picked. opts: { size(bytes) -> text, onChange() }.
 // Returns { el, picked() -> indices, all() -> true when every file is picked }.
+const fileTreeByName = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" }).compare;
+
 window.fileTree = (files, { size, onChange }) => {
   const OPEN_ALL = 200; // with more files than this, folders start closed
   const FILTER_FROM = 12;
-  const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" }).compare;
-  const picked = new Set(files.filter((f) => !f.why).map((f) => f.i));
+  const byName = fileTreeByName;
+  const picked = new Set();
+  for (let i = 0; i < files.length; i++) if (!files[i].why) picked.add(files[i].i);
 
   const folder = (name, parent) => ({ name, parent, folders: new Map(), files: [], open: false, depth: parent ? parent.depth + 1 : -1, row: null });
   const root = folder("", null);
@@ -168,7 +171,8 @@ window.fileTree = (files, { size, onChange }) => {
   function paint() {
     counts.clear();
     count(root);
-    for (const r of shown) {
+    for (let i = 0; i < shown.length; i++) {
+      const r = shown[i];
       let state;
       if (r.node) {
         const [on, total] = counts.get(r.node);
@@ -178,9 +182,17 @@ window.fileTree = (files, { size, onChange }) => {
       } else state = String(picked.has(r.file.i));
       r.box.setAttribute("aria-checked", state);
     }
-    const chosen = files.filter((f) => picked.has(f.i));
-    sumText.textContent = `${chosen.length} of ${files.length} files, ${size(chosen.reduce((n, f) => n + f.size, 0)) || "0 B"}`;
-    toggleAll.textContent = chosen.length ? "Pick none" : "Pick all";
+    let chosenCount = 0;
+    let chosenBytes = 0;
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      if (picked.has(f.i)) {
+        chosenCount++;
+        chosenBytes += f.size;
+      }
+    }
+    sumText.textContent = `${chosenCount} of ${files.length} files, ${size(chosenBytes) || "0 B"}`;
+    toggleAll.textContent = chosenCount ? "Pick none" : "Pick all";
   }
 
   function changed() {
