@@ -426,6 +426,51 @@ test("/api/cli/remove removes a stopped download and refuses unknown and running
   assert.deepEqual([...jobs.keys()], ["busy1"]);
 });
 
+test("/api/cli/clear clears done, failed, or both and counts what it removed", async (t) => {
+  const jobs = new Map([
+    ["done1", { id: "done1", status: "done" }],
+    ["error1", { id: "error1", status: "error" }],
+    ["cancelled1", { id: "cancelled1", status: "cancelled" }],
+    ["paused1", { id: "paused1", status: "paused" }],
+  ]);
+  const { cli } = await start(t, {
+    manager: {
+      jobs,
+      // Same scopes as Manager.clearFinished: "failed" is error and cancelled.
+      clearFinished: (scope) => {
+        const match = scope === "done" ? (st) => st === "done" : scope === "failed" ? (st) => st === "error" || st === "cancelled" : (st) => ["done", "error", "cancelled"].includes(st);
+        for (const [id, j] of jobs) if (match(j.status)) jobs.delete(id);
+      },
+    },
+  });
+
+  const bad = await cli("/api/cli/clear", { body: { status: "paused" } });
+  assert.equal(bad.status, 400);
+  assert.equal(bad.json.code, "INVALID_OPTION");
+  assert.equal(jobs.size, 4);
+
+  const done = await cli("/api/cli/clear", { body: { status: "done" } });
+  assert.equal(done.status, 200);
+  assert.deepEqual(done.json, { ok: true, action: "clear", status: "done", count: 1 });
+  assert.deepEqual([...jobs.keys()], ["error1", "cancelled1", "paused1"]);
+
+  const failed = await cli("/api/cli/clear", { body: { status: "failed" } });
+  assert.equal(failed.status, 200);
+  assert.deepEqual(failed.json, { ok: true, action: "clear", status: "failed", count: 2 });
+  assert.deepEqual([...jobs.keys()], ["paused1"]);
+
+  jobs.set("done2", { id: "done2", status: "done" });
+  jobs.set("error2", { id: "error2", status: "error" });
+  const both = await cli("/api/cli/clear", { body: {} });
+  assert.equal(both.status, 200);
+  assert.deepEqual(both.json, { ok: true, action: "clear", status: null, count: 2 });
+  assert.deepEqual([...jobs.keys()], ["paused1"]);
+
+  const none = await cli("/api/cli/clear", { body: {} });
+  assert.equal(none.status, 200);
+  assert.deepEqual(none.json, { ok: true, action: "clear", status: null, count: 0 });
+});
+
 test("/api/cli/pause, /api/cli/resume, and /api/cli/cancel handle single and all operations", async (t) => {
   const jobs = new Map([
     ["j1", { id: "j1", status: "downloading" }],

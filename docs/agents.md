@@ -1,6 +1,6 @@
 # Downy CLI for scripts and AI agents
 
-`downy` lets scripts and AI agents (Claude Code, Codex, Gemini CLI, PowerShell, bash) queue, inspect, pause, resume, cancel, and wait on file downloads through Downy's multi-connection downloader.
+`downy` lets scripts and AI agents (Claude Code, Codex, Gemini CLI, PowerShell, bash) queue, inspect, pause, resume, cancel, remove, clear finished and failed downloads, and wait on file downloads through Downy's multi-connection downloader.
 
 ## How it works
 
@@ -115,7 +115,7 @@ downy status "$id" --json
 downy wait "$id" --timeout 600 --json
 ```
 
-### Pause, resume, cancel, and remove
+### Pause, resume, cancel, remove, and clear
 
 ```sh
 downy pause "$id"
@@ -124,6 +124,8 @@ downy pause --all
 downy resume --all
 downy cancel "$id"
 downy remove "$id"
+downy clear
+downy clear --status done
 ```
 
 ### List downloads
@@ -174,6 +176,7 @@ downy pause <id|--all>
 downy resume <id|--all>
 downy cancel <id>
 downy remove <id>
+downy clear [--status done|failed]
 downy wait <id> [--timeout <sec>]
 ```
 
@@ -184,6 +187,7 @@ downy wait <id> [--timeout <sec>]
 - `resume <id|--all>`: resume one download or every paused download.
 - `cancel <id>`: cancel a download.
 - `remove <id>`: take a download off the list. Finished files stay on disk, but an unfinished download loses its partial data. A running download is refused with exit code `1`: cancel it first.
+- `clear [--status done|failed]`: clear finished and failed downloads off the list, and print how many were cleared. `--status done` clears only finished downloads, `--status failed` clears only error and cancelled ones. Finished files stay on disk.
 - `wait <id>`: block until a download reaches `done`, `error`, or `cancelled` (or `--timeout` seconds elapse). Without `--timeout`, waiting blocks indefinitely if a download is paused or scheduled — pass `--timeout` in automated agents.
 
 Download states are: `queued`, `scheduled`, `downloading`, `merging`, `converting`, `paused`, `done`, `error`, `cancelled`.
@@ -261,6 +265,17 @@ Commands that return a download (`add`, `status`, `pause <id>`, `resume <id>`, `
 | `error` | string | Error message when `state` is `error` (empty otherwise) |
 | `created` | number \| null | Creation timestamp |
 | `finished` | number \| null | Completion timestamp |
+
+`clear` returns the count it cleared (`status` is `null` when both were cleared):
+
+```json
+{
+  "ok": true,
+  "action": "clear",
+  "status": "done",
+  "count": 2
+}
+```
 
 Bulk `pause --all` and `resume --all` return:
 

@@ -150,6 +150,7 @@ Commands:
   resume <id|--all>  Resume one paused download or all paused downloads
   cancel <id>        Cancel a download
   remove <id>        Take a download off the list
+  clear              Clear finished and failed downloads off the list
   wait <id>          Block until a download finishes, fails, or is cancelled
   help [command]     Show help for the CLI or a specific command
 
@@ -206,6 +207,7 @@ Examples:
   downy resume abc123
   downy cancel abc123
   downy remove abc123
+  downy clear --status done
   downy wait abc123 --timeout 120 --json`;
 
 const COMMAND_HELP = Object.freeze({
@@ -418,6 +420,31 @@ Exit codes:
 Examples:
   downy remove abc123
   downy remove abc123 --json`,
+
+  clear: `Usage:
+  downy clear [--status done|failed]
+
+Clear finished and failed downloads off the list. Finished files stay on
+disk. With --status, clear only finished downloads (done) or only error and
+cancelled ones (failed).
+
+Options:
+  -s, --status <state>  Only clear done, or only clear failed
+
+Output:
+  Human:  "Cleared <count> finished and failed downloads from the list."
+          (wording follows --status when given)
+  JSON:   { ok: true, action: "clear", status: "done" | "failed" | null, count: number }
+
+Exit codes:
+  0  Success
+  2  Extra arguments, or a --status other than done or failed
+  3  App unreachable
+
+Examples:
+  downy clear
+  downy clear --status done
+  downy clear --status failed --json`,
 
   wait: `Usage:
   downy wait <id> [options]

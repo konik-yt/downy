@@ -268,6 +268,18 @@ function startServer({ manager, cache, settings, tools, prompts, actions, token,
           manager.remove(id);
           return send(req, res, 200, removed);
         }
+        case "/api/cli/clear": {
+          const status = data.status === undefined || data.status === null || data.status === "" ? null : data.status;
+          if (status !== null && status !== "done" && status !== "failed") {
+            return send(req, res, 400, { error: "Status must be done or failed", code: "INVALID_OPTION" });
+          }
+          // clearFinished does not say how many it removed, so count the matches first.
+          const match = status === "done" ? (s) => s === "done" : status === "failed" ? (s) => s === "error" || s === "cancelled" : (s) => s === "done" || s === "error" || s === "cancelled";
+          const jobs = manager.jobs instanceof Map ? [...manager.jobs.values()] : manager.list();
+          const count = jobs.filter((j) => match(j.status || j.state)).length;
+          manager.clearFinished(status || undefined);
+          return send(req, res, 200, { ok: true, action: "clear", status, count });
+        }
         case "/api/formats": {
           const url = String(data.url || "");
           if (!isHttpUrl(url)) throw new Error("Downy can only read http and https pages");

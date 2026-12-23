@@ -442,6 +442,12 @@ function createClient({
     return normalizeDownload(res);
   }
 
+  async function clear(status) {
+    await ensureOnce();
+    const res = await call("POST", "/api/cli/clear", status ? { status } : {});
+    return { ok: true, action: "clear", status: res.status ?? status ?? null, count: Number(res.count || 0) };
+  }
+
   async function wait(id, { timeoutMs = 0, pollMs: waitPollMs = pollMs } = {}) {
     await ensureOnce();
     const startedAt = Date.now();
@@ -495,6 +501,7 @@ function createClient({
     resume,
     cancel,
     remove,
+    clear,
     wait,
     close,
   };

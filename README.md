@@ -60,7 +60,7 @@ All connections across all downloads share one token bucket for the global speed
 - Searches the Finished and Failed lists by title, file name, site or folder. Press Ctrl+F to jump to the search and Esc to clear.
 - Lives in the system tray. Closing the window keeps downloads running. Quit from the tray icon.
 - Can start with Windows (Settings, Start with Windows).
-- Includes a `downy` command-line tool for scripts and AI agents to queue, inspect, pause, resume, cancel, and wait on downloads. See [docs/agents.md](docs/agents.md).
+- Includes a `downy` command-line tool for scripts and AI agents to queue, inspect, pause, resume, cancel, remove, clear finished and failed downloads, and wait on downloads. See [docs/agents.md](docs/agents.md).
 
 ## Parts
 

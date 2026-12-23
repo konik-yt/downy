@@ -140,6 +140,16 @@ async function run(argv = [], io = {}) {
         return EXIT.OK;
       }
 
+      if (parsed.command === "clear") {
+        const res = await client.clear(opts.status);
+        if (jsonMode) stdout.write(`${JSON.stringify(res)}\n`);
+        else {
+          const what = opts.status === "done" ? "finished" : opts.status === "failed" ? "failed" : "finished and failed";
+          stdout.write(`Cleared ${res.count} ${what} download${res.count === 1 ? "" : "s"} from the list.\n`);
+        }
+        return EXIT.OK;
+      }
+
       if (parsed.command === "wait") {
         const waitOpts = opts.timeoutMs != null ? { timeoutMs: opts.timeoutMs } : {};
         const d = await client.wait(opts.id, waitOpts);

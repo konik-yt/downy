@@ -18,6 +18,7 @@ const COMMANDS = new Set([
   "resume",
   "cancel",
   "remove",
+  "clear",
   "wait",
   "help",
 ]);
@@ -215,6 +216,14 @@ function validateStatus(raw) {
   return statuses;
 }
 
+function validateClearStatus(raw) {
+  const text = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (text !== "done" && text !== "failed") {
+    throw invalidOption(`Invalid --status value "${raw}". Expected done or failed.`);
+  }
+  return text;
+}
+
 function validateId(raw, label = "download id") {
   if (typeof raw !== "string" || !raw.trim()) {
     throw usageError(`Missing or empty ${label}.`);
@@ -363,6 +372,11 @@ function parseArgs(argv = [], { cwd = process.cwd() } = {}) {
           rawOptions.all = true;
           continue;
         }
+      } else if (command === "clear") {
+        if (name === "--status" || name === "-s") {
+          rawOptions.status = validateClearStatus(consumeValue(name, hasInlineValue, inlineValue, indexRef));
+          continue;
+        }
       } else if (command === "wait") {
         if (name === "--timeout") {
           rawOptions.timeoutMs = parsePositiveSeconds(
@@ -497,6 +511,21 @@ function parseArgs(argv = [], { cwd = process.cwd() } = {}) {
       options: {
         all,
         id: all ? null : validateId(positionals[0]),
+      },
+    };
+  }
+
+  if (command === "clear") {
+    if (positionals.length > 0) {
+      throw usageError(`Unexpected argument: ${positionals[0]}`);
+    }
+    return {
+      help: false,
+      version: false,
+      command,
+      global,
+      options: {
+        status: rawOptions.status ?? null,
       },
     };
   }

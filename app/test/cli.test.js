@@ -560,6 +560,43 @@ test("downy remove takes finished and paused downloads off the list and refuses 
   assert.deepEqual(await listedIds(), []);
 });
 
+test("downy clear clears finished and failed downloads off the list and counts them", async (t) => {
+  const { fixtures, runCli } = await startHarness(t);
+  const add = async (file, name, ...rest) => {
+    const res = await runCli(["add", `${fixtures.base}/${file}`, "--name", name, ...rest, "--json"]);
+    assert.equal(res.code, EXIT.OK, res.stderr);
+    return parseSingleJson(res.stdout);
+  };
+  const listedIds = async () => parseSingleJson((await runCli(["list", "--json"])).stdout).map((d) => d.id);
+
+  const done1 = await add("fast.bin", "clear-done-1.bin", "--wait");
+  const done2 = await add("fast.bin", "clear-done-2.bin", "--wait");
+  const cancelled = await add("slow.bin", "clear-cancelled.bin");
+  assert.equal((await runCli(["cancel", cancelled.id, "--json"])).code, EXIT.OK);
+  const paused = await add("slow.bin", "clear-paused.bin");
+  assert.equal((await runCli(["pause", paused.id, "--json"])).code, EXIT.OK);
+
+  const clearDone = await runCli(["clear", "--status", "done", "--json"]);
+  assert.equal(clearDone.code, EXIT.OK, clearDone.stderr);
+  assert.deepEqual(parseSingleJson(clearDone.stdout), { ok: true, action: "clear", status: "done", count: 2 });
+  assert.ok(fs.existsSync(done1.path), "The finished file must stay on disk");
+  assert.ok(fs.existsSync(done2.path), "The finished file must stay on disk");
+  assert.deepEqual((await listedIds()).sort(), [cancelled.id, paused.id].sort());
+
+  const clearFailed = await runCli(["clear", "--status", "failed", "--no-json"]);
+  assert.equal(clearFailed.code, EXIT.OK, clearFailed.stderr);
+  assert.equal(clearFailed.stdout, "Cleared 1 failed download from the list.\n");
+  assert.deepEqual(await listedIds(), [paused.id]);
+
+  const clearBoth = await runCli(["clear", "--json"]);
+  assert.equal(clearBoth.code, EXIT.OK, clearBoth.stderr);
+  assert.deepEqual(parseSingleJson(clearBoth.stdout), { ok: true, action: "clear", status: null, count: 0 });
+  assert.deepEqual(await listedIds(), [paused.id]);
+
+  assertErrorJson(await runCli(["clear", "--status", "paused", "--json"]), EXIT.USAGE, "INVALID_OPTION");
+  assert.deepEqual(await listedIds(), [paused.id]);
+});
+
 test("distinct exit codes cover usage, unreachable, bad URL, download failed, and not found", async (t) => {
   const { root, fixtures, runCli } = await startHarness(t);
 
@@ -624,7 +661,7 @@ test("help and version flags output expected documentation and package version",
   const rootHelp = await runCli(["--help"]);
   assert.equal(rootHelp.code, EXIT.OK, rootHelp.stderr);
   assert.equal(rootHelp.stderr, "");
-  for (const cmd of ["add", "list", "status", "pause", "resume", "cancel", "remove", "wait"]) {
+  for (const cmd of ["add", "list", "status", "pause", "resume", "cancel", "remove", "clear", "wait"]) {
     assert.match(rootHelp.stdout, new RegExp(`\\b${cmd}\\b`), `Root help missing command ${cmd}`);
   }
   assert.match(rootHelp.stdout, /--json/);
@@ -633,7 +670,7 @@ test("help and version flags output expected documentation and package version",
     assert.match(rootHelp.stdout, new RegExp(`^\\s*${code}\\s+`, "m"), `Root help missing exit code ${code}`);
   }
 
-  for (const cmd of ["add", "list", "status", "pause", "resume", "cancel", "remove", "wait"]) {
+  for (const cmd of ["add", "list", "status", "pause", "resume", "cancel", "remove", "clear", "wait"]) {
     const cmdHelp = await runCli([cmd, "--help"]);
     assert.equal(cmdHelp.code, EXIT.OK, `Help failed for ${cmd}: ${cmdHelp.stderr}`);
     assert.equal(cmdHelp.stderr, "");
