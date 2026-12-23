@@ -1036,7 +1036,8 @@ if (process.platform === "win32") {
         "ftp://x/?a=1&b=2",
         "--json",
       ],
-      { env: minimalEnv, cwd: temp },
+      // Windows PowerShell needs 30 to 45 s here on GitHub runners, and under 1 s on a normal PC.
+      { env: minimalEnv, cwd: temp, timeoutMs: 180000 },
     );
 
     const payload = assertErrorJson(res, EXIT.BAD_URL, "BAD_URL");
