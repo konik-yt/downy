@@ -2,6 +2,12 @@
 
 What changed for people who use Downy. The Release workflow copies the section for the version it builds into the GitHub release.
 
+## Unreleased
+
+### Changed
+
+- `downy list --status` now accepts a comma-separated list of statuses (spaces around commas are allowed) and rejects unknown state names with the list of valid ones.
+
 ## 3.5.1
 
 ### Added
