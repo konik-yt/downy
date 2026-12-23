@@ -131,6 +131,7 @@ downy remove "$id"
 ```sh
 downy list
 downy list --status downloading --limit 20
+downy list --status paused,error --json
 downy list --status done --limit 5 --json
 ```
 
@@ -167,7 +168,7 @@ switch ($LASTEXITCODE) {
 
 ```text
 downy add <url> [--dir <path>] [--name <file>] [--connections N] [--limit <rate>] [--wait] [--timeout <sec>]
-downy list [--status <state>] [--limit N]
+downy list [--status <state[,state...]>] [--limit N]
 downy status <id>
 downy pause <id|--all>
 downy resume <id|--all>
@@ -177,7 +178,7 @@ downy wait <id> [--timeout <sec>]
 ```
 
 - `add <url>`: queue a direct `http://` or `https://` file link. Web pages (including YouTube video pages) are rejected with exit code `5`. With `--wait`, blocks until the download reaches `done`, `error`, or `cancelled` (or `--timeout` seconds elapse). Without `--timeout`, waiting blocks indefinitely if a download is paused or scheduled — pass `--timeout` in automated agents.
-- `list`: list downloads. Filter by `--status <state>` or cap the count with `--limit N`.
+- `list`: list downloads. Filter by `--status <state[,state...]>` (comma-separated, spaces around commas allowed) or cap the count with `--limit N`.
 - `status <id>`: print the current state of one download.
 - `pause <id|--all>`: pause one download or every active download.
 - `resume <id|--all>`: resume one download or every paused download.

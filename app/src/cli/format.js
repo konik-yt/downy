@@ -268,8 +268,10 @@ Examples:
 List downloads managed by Downy.
 
 Options:
-  -s, --status <state>  Filter by lowercase state (e.g. queued, downloading, paused,
-                        done, error, cancelled, scheduled, merging, converting)
+  -s, --status <state[,state...]>
+                        Filter by one or more comma-separated lowercase states
+                        (queued, scheduled, downloading, merging, converting,
+                        paused, done, error, cancelled)
   -l, --limit <N>       Maximum number of rows to return (integer 0..1000)
 
 When both --status and --limit are supplied, Downy CLI fetches the full list,
@@ -288,6 +290,7 @@ Exit codes:
 Examples:
   downy list
   downy list --status downloading --json
+  downy list --status paused,error --json
   downy list --status done --limit 5 --json`,
 
   status: `Usage:
