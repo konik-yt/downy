@@ -9,6 +9,7 @@ What changed for people who use Downy. The Release workflow copies the section f
 - `downy list --status` now accepts a comma-separated list of statuses (spaces around commas are allowed) and rejects unknown state names with the list of valid ones.
 
 ### Added
+- The extension popup now shows scheduled downloads by name and formats sizes up to TB. Its empty state also explains the link grabber.
 
 - `downy clear` takes finished and failed downloads off the list from the command line, with `--status done` or `--status failed` to clear only one kind. Finished files stay on disk.
 
