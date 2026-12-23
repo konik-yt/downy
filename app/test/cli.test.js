@@ -1152,4 +1152,12 @@ test("list --status filters by one or multiple statuses and rejects unknown ones
   const payload = assertErrorJson(bad, EXIT.USAGE, "INVALID_OPTION");
   assert.match(payload.error, /queued/);
   assert.match(payload.error, /cancelled/);
+
+  // Empty and comma-only statuses
+  for (const raw of ["", ","]) {
+    const empty = await runList(["list", "--status", raw, "--json"]);
+    const emptyPayload = assertErrorJson(empty, EXIT.USAGE, "INVALID_OPTION");
+    assert.match(emptyPayload.error, /queued/);
+    assert.match(emptyPayload.error, /cancelled/);
+  }
 });

@@ -194,7 +194,7 @@ function validateStatus(raw) {
   const text = typeof raw === "string" ? raw.trim() : "";
   if(!text){
     throw invalidOption(
-      `Invalid --status value "${state}". Expected one or more of: ${[...VALID_STATUSES].join(", ")}.`
+      `Invalid --status value "${raw}". Expected one or more of: ${[...VALID_STATUSES].join(", ")}.`
     );
   }
   const statuses = [];
@@ -210,7 +210,7 @@ function validateStatus(raw) {
   }
   if (statuses.length === 0) {
     throw invalidOption(
-      `Invalid --status value "${state}". Expected one or more of: ${[...VALID_STATUSES].join(", ")}.`
+      `Invalid --status value "${raw}". Expected one or more of: ${[...VALID_STATUSES].join(", ")}.`
     );
   }
   return statuses;
