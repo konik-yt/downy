@@ -95,7 +95,7 @@ async function run(argv = [], io = {}) {
         const listOpts = !opts.status && opts.limit != null ? { limit: opts.limit } : {};
         let rows = await client.list(listOpts);
         if (opts.status) {
-          rows = rows.filter((d) => String(d.state || "").toLowerCase() === opts.status);
+          rows = rows.filter((d) => opts.status.includes(String(d.state || "").toLowerCase()));
           if (opts.limit != null) rows = rows.slice(0, opts.limit);
         }
         if (jsonMode) stdout.write(`${JSON.stringify(rows)}\n`);

@@ -37,6 +37,18 @@ const RATE_MULTIPLIERS = Object.freeze({
   gib: 1024 ** 3,
 });
 
+const VALID_STATUSES = new Set([
+  "queued",
+  "scheduled",
+  "downloading",
+  "merging",
+  "converting",
+  "paused",
+  "done",
+  "error",
+  "cancelled"
+]);
+
 const RATE_RE = /^(\d+(?:\.\d+)?)\s*(b|k|kb|kib|m|mb|mib|g|gb|gib)?(?:\/s)?$/i;
 const INT_RE = /^\d+$/;
 const POS_NUM_RE = /^(?:\d+\.?\d*|\.\d+)$/;
@@ -179,11 +191,29 @@ function validateName(raw) {
 }
 
 function validateStatus(raw) {
-  const text = typeof raw === "string" ? raw.trim().toLowerCase() : "";
-  if (!text) {
-    throw invalidOption("Invalid --status value. Expected a non-empty state name.");
+  const text = typeof raw === "string" ? raw.trim() : "";
+  if(!text){
+    throw invalidOption(
+      `Invalid --status value "${raw}". Expected one or more of: ${[...VALID_STATUSES].join(", ")}.`
+    );
   }
-  return text;
+  const statuses = [];
+  for (const part of text.split(",")){
+    const state = part.trim().toLowerCase();
+    if(!state) continue;
+    if(!VALID_STATUSES.has(state)){
+      throw invalidOption(
+        `Invalid --status value "${state}". Expected one or more of: ${[...VALID_STATUSES].join(", ")}.`
+      );
+    }
+    if(!statuses.includes(state)) statuses.push(state);
+  }
+  if (statuses.length === 0) {
+    throw invalidOption(
+      `Invalid --status value "${raw}". Expected one or more of: ${[...VALID_STATUSES].join(", ")}.`
+    );
+  }
+  return statuses;
 }
 
 function validateClearStatus(raw) {

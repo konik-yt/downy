@@ -897,7 +897,7 @@ test("parseRate and parseArgs validate rates, options, and commands", () => {
 
   const parsedList = parseArgs(["list", "--status", "DONE", "--limit", "5"]);
   assert.equal(parsedList.command, "list");
-  assert.equal(parsedList.options.status, "done");
+  assert.deepEqual(parsedList.options.status, ["done"]);
   assert.equal(parsedList.options.limit, 5);
 });
 
@@ -1108,4 +1108,56 @@ test("pause and resume human output report actual state for done downloads", asy
   assert.equal(resumeCode, EXIT.OK);
   assert.equal(resumeErr.value(), "");
   assert.equal(resumeOut.value(), "Download dl-1 is done.\n");
+});
+
+test("list --status filters by one or multiple statuses and rejects unknown ones", async () => {
+  const sample = [
+    { id: "d1", state: "paused", url: "https://example.com/1" },
+    { id: "d2", state: "error", url: "https://example.com/2" },
+    { id: "d3", state: "done", url: "https://example.com/3" },
+  ];
+
+  const runList = async (args) => {
+    let out = "";
+    let err = "";
+    const code = await runCliInProcess(args, {
+      stdout: { write(chunk) { out += String(chunk); } },
+      stderr: { write(chunk) { err += String(chunk); } },
+      stdoutIsTTY: false,
+      createClient: () => ({
+        list: async () => sample,
+        close: () => {},
+      }),
+    });
+    return { code, stdout: out, stderr: err };
+  };
+
+  // Single status
+  const single = await runList(["list", "--status", "paused", "--json"]);
+  assert.equal(single.code, EXIT.OK, single.stderr);
+  assert.deepEqual(parseSingleJson(single.stdout).map((d) => d.id), ["d1"]);
+
+  // Two statuses
+  const multi = await runList(["list", "--status", "paused,error", "--json"]);
+  assert.equal(multi.code, EXIT.OK, multi.stderr);
+  assert.deepEqual(parseSingleJson(multi.stdout).map((d) => d.id), ["d1", "d2"]);
+
+  // Two statuses with spaces around the comma
+  const spaced = await runList(["list", "--status", "paused, error", "--json"]);
+  assert.equal(spaced.code, EXIT.OK, spaced.stderr);
+  assert.deepEqual(parseSingleJson(spaced.stdout).map((d) => d.id), ["d1", "d2"]);
+
+  // Unknown status
+  const bad = await runList(["list", "--status", "bogus", "--json"]);
+  const payload = assertErrorJson(bad, EXIT.USAGE, "INVALID_OPTION");
+  assert.match(payload.error, /queued/);
+  assert.match(payload.error, /cancelled/);
+
+  // Empty and comma-only statuses
+  for (const raw of ["", ","]) {
+    const empty = await runList(["list", "--status", raw, "--json"]);
+    const emptyPayload = assertErrorJson(empty, EXIT.USAGE, "INVALID_OPTION");
+    assert.match(emptyPayload.error, /queued/);
+    assert.match(emptyPayload.error, /cancelled/);
+  }
 });

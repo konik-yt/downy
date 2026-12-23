@@ -4,6 +4,10 @@ What changed for people who use Downy. The Release workflow copies the section f
 
 ## Unreleased
 
+### Changed
+
+- `downy list --status` now accepts a comma-separated list of statuses (spaces around commas are allowed) and rejects unknown state names with the list of valid ones.
+
 ### Added
 
 - `downy clear` takes finished and failed downloads off the list from the command line, with `--status done` or `--status failed` to clear only one kind. Finished files stay on disk.
