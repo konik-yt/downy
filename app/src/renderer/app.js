@@ -1533,6 +1533,11 @@ function setPlace(r, n) {
   if (top) top.hidden = n === 1;
 }
 
+const copyLink = (url) => actionButton("Copy link", "link", async () => {
+  await call(downy.copyLink, url);
+  toast("Link copied.");
+});
+
 function renderActions(r, d) {
   const a = [];
   const id = d.id;
@@ -1555,15 +1560,18 @@ function renderActions(r, d) {
     a.push(actionButton("Cancel download", "x", () => call(downy.cancel, id), "danger"));
   } else if (d.status === "error") {
     a.push(textButton("Retry", "retry", () => call(downy.resume, id)));
+    if (d.url) a.push(copyLink(d.url));
     a.push(actionButton("Remove from list", "trash", () => call(downy.remove, id), "danger"));
   } else if (d.status === "done") {
     a.push(actionButton("Open file", "play", () => call(downy.openFile, id)));
     a.push(actionButton("Show in folder", "folder", () => call(downy.reveal, id)));
+    if (d.url) a.push(copyLink(d.url));
     a.push(actionButton("Remove from list", "trash", () => call(downy.remove, id), "danger"));
   } else if (d.status === "scheduled") {
     a.push(textButton("Start now", "play", () => call(downy.resume, id)));
     a.push(actionButton("Cancel download", "x", () => call(downy.cancel, id), "danger"));
   } else if (d.status === "cancelled") {
+    if (d.url) a.push(copyLink(d.url));
     a.push(actionButton("Remove from list", "trash", () => call(downy.remove, id), "danger"));
   }
   r.actions.replaceChildren(...a);

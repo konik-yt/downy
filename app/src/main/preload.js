@@ -52,6 +52,7 @@ contextBridge.exposeInMainWorld("downy", {
   windowAction: call("window"),
   openChrome: call("extension:open-chrome"),
   copyExtensionPath: call("extension:copy-path"),
+  copyLink: call("copy-link"),
   showExtensionFolder: call("extension:show-folder"),
   checkUpdate: call("update:check"),
   restartToUpdate: call("update:restart"),

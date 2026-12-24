@@ -434,6 +434,10 @@ if (!app.requestSingleInstanceLock()) {
     return openChrome();
   });
   handle("extension:copy-path", () => clipboard.writeText(extension.dir));
+  handle("copy-link", (text) => {
+    if (typeof text !== "string" || !text.trim()) throw new Error("No link to copy");
+    clipboard.writeText(text);
+  });
   handle("extension:show-folder", () => {
     extension.sync(); // put the files back if someone deleted them
     shell.openPath(extension.dir);
