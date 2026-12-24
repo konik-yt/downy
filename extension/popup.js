@@ -11,14 +11,14 @@ function el(tag, cls, text) {
 
 function size(n) {
   if (!n) return "";
-  const u = ["B", "KB", "MB", "GB"]; let i = 0;
-  while (n >= 1024 && i < 3) { n /= 1024; i++; }
+  const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
   return (i < 2 ? n.toFixed(0) : n.toFixed(1)) + " " + u[i];
 }
 
 const STATUS = {
   queued: "Waiting", paused: "Paused", merging: "Joining video and audio", converting: "Converting to MP3",
-  done: "Saved", cancelled: "Cancelled", error: "Failed",
+  scheduled: "Scheduled", done: "Saved", cancelled: "Cancelled", error: "Failed",
 };
 
 async function refresh() {
@@ -32,7 +32,7 @@ async function refresh() {
   status.className = "ok"; status.textContent = "Running";
   const items = res.data.downloads.slice(0, 6);
   if (!items.length) {
-    list.replaceChildren(el("li", "note", "Open a YouTube video and use the Download this video button."));
+    list.replaceChildren(el("li", "note", "No downloads yet. Start one in Downy or use the extension's link grabber on any web page."));
   } else {
     list.replaceChildren(...items.map((d) => {
       const li = el("li");

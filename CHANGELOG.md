@@ -2,15 +2,18 @@
 
 What changed for people who use Downy. The Release workflow copies the section for the version it builds into the GitHub release.
 
-## Unreleased
-
-### Changed
-
-- `downy list --status` now accepts a comma-separated list of statuses (spaces around commas are allowed) and rejects unknown state names with the list of valid ones.
+## 3.5.2
 
 ### Added
 
 - `downy clear` takes finished and failed downloads off the list from the command line, with `--status done` or `--status failed` to clear only one kind. Finished files stay on disk.
+
+### Changed
+
+- `downy list --status` takes several statuses separated by commas, such as `--status paused,error`. A status that does not exist is now refused with the list of valid ones.
+- The extension popup shows "Scheduled" for scheduled downloads and sizes up to TB, and its empty list mentions the link grabber.
+
+Thanks to [@NeonKern3l](https://github.com/NeonKern3l) for `downy clear`, [@veershah90210-alt](https://github.com/veershah90210-alt) for the status filter, and [@jaysinghrajpurohit913-stack](https://github.com/jaysinghrajpurohit913-stack) for the popup changes and new tests for batch names.
 
 ## 3.5.1
 

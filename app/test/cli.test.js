@@ -1017,10 +1017,15 @@ if (process.platform === "win32") {
 
     const systemRoot = process.env.SystemRoot || "C:\\Windows";
     const psExe = path.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    // Without a saved list of modules, PowerShell reads every installed one to find its first command.
+    // GitHub runners have huge ones, which took 30 to 45 s, so give it an empty folder.
+    const modules = path.join(temp, "modules");
+    fs.mkdirSync(modules);
     const minimalEnv = {
       SystemRoot: systemRoot,
       WINDIR: process.env.WINDIR || systemRoot,
       PATH: "C:\\Windows\\System32",
+      PSModulePath: modules,
       DOWNY_NO_AUTOSTART: "1",
     };
 
@@ -1036,7 +1041,7 @@ if (process.platform === "win32") {
         "ftp://x/?a=1&b=2",
         "--json",
       ],
-      { env: minimalEnv, cwd: temp },
+      { env: minimalEnv, cwd: temp, timeoutMs: 120000 },
     );
 
     const payload = assertErrorJson(res, EXIT.BAD_URL, "BAD_URL");
