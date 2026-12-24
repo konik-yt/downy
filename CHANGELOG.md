@@ -2,6 +2,14 @@
 
 What changed for people who use Downy. The Release workflow copies the section for the version it builds into the GitHub release.
 
+## Unreleased
+
+### Added
+
+- Finished, failed and cancelled downloads have a Copy link button that puts the download's link on the clipboard.
+
+Thanks to [@veershah90210-alt](https://github.com/veershah90210-alt) for the Copy link button.
+
 ## 3.5.2
 
 ### Added
