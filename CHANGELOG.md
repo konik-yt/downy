@@ -2,7 +2,7 @@
 
 What changed for people who use Downy. The Release workflow copies the section for the version it builds into the GitHub release.
 
-## Unreleased
+## 3.5.3
 
 ### Added
 
