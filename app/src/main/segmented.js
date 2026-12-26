@@ -150,7 +150,10 @@ async function downloadStream(st, opts) {
       } else throw e;
     }
     st.ranges = info.ranges;
-    if (info.size) st.size = info.size;
+    if (info.size) {
+      st.size = info.size;
+      delete st.approx;
+    }
   }
 
   if (!st.ranges || !st.size) return single(st, opts);
@@ -379,6 +382,7 @@ function runWorkers(st, fh, opts) {
           attempts = 0;
         } catch (e) {
           if (local.signal.aborted || e.name === "AbortError") throw new AbortError();
+          if (e.code === "ENOSPC") throw e; // the drive is full, so another try or network can't help
           if (!primary) {
             if (DEAD_CODES.has(errorCode(e)) || e.retry === false || ++attempts > MAX_RETRIES) return die(e);
           } else {

@@ -307,3 +307,16 @@ test("a fast route takes the tail from a slow route instead of waiting for it", 
   const alone = (body.length / 4 / slow) * 1000;
   assert.ok(took < alone / 4, `took ${took} ms, the slow route alone needs ${alone} ms`);
 });
+
+test("a full drive stops the download at once instead of trying again", async (t) => {
+  const { base, log } = await fileServer(t, { "/v": { body: randomBytes(MB) } });
+  const st = stream(tempDir(t), `${base}/v`);
+  const open = fs.promises.open;
+  t.mock.method(fs.promises, "open", async (...args) => Object.assign(await open(...args), {
+    write: async () => {
+      throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+    },
+  }));
+  await assert.rejects(downloadStream(st, opts({ connections: 1 })), { code: "ENOSPC" });
+  assert.equal(log.length, 2, "the probe and one request");
+});
