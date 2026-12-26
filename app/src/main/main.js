@@ -37,6 +37,7 @@ if (!app.requestSingleInstanceLock()) {
   } catch {}
   let win = null;
   const listDelta = new ListDelta();
+  const checksum = new ChecksumCheck((id) => manager.get(id));
   let countdownWin = null;
   let tray = null;
   let quitting = false;
@@ -98,7 +99,10 @@ if (!app.requestSingleInstanceLock()) {
         win.hide();
       }
     });
-    win.on("closed", () => (win = null));
+    win.on("closed", () => {
+      win = null;
+      checksum.cancel(); // a confirm window can keep Downy running, with nobody left to read the answer
+    });
     const sendState = () => win?.webContents.send("window", { maximized: win.isMaximized() });
     win.on("maximize", sendState);
     win.on("unmaximize", sendState);
@@ -439,7 +443,6 @@ if (!app.requestSingleInstanceLock()) {
     if (typeof text !== "string" || !text.trim()) throw new Error("No link to copy");
     clipboard.writeText(text);
   });
-  const checksum = new ChecksumCheck((id) => manager.get(id));
   handle("checksum:verify", (id, value) => checksum.verify(String(id), value));
   handle("checksum:cancel", () => checksum.cancel());
   handle("extension:show-folder", () => {
