@@ -168,6 +168,7 @@ function stream(role, f) {
     url: f.url,
     headers: f.http_headers || {},
     size: fmtSize(f),
+    ...(!f.filesize && f.filesize_approx ? { approx: true } : {}), // size is the site's estimate
   };
 }
 

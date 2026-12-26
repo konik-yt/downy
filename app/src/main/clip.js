@@ -160,6 +160,7 @@ function plan(buf, clip) {
 function split(st, p) {
   const base = { ...st, path: "", segments: null, ranges: true };
   delete base.partial;
+  delete base.approx;
   return [
     { ...base, part: "init", offset: p.init.offset, size: p.init.size },
     { ...base, part: "data", offset: p.data.offset, size: p.data.size, t0: p.t0 },
