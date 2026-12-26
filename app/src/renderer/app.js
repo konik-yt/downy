@@ -2264,14 +2264,20 @@ function openLimitDialog(id) {
 // and when the dialog closes, so a late answer to an old check is dropped.
 const checking = { id: null, run: 0 };
 
+function stopCheck() {
+  checking.run++;
+  downy.cancelChecksum();
+}
+
 function openCheckDialog(id) {
   const d = state.byId.get(id) || state.downloads.find((x) => x.id === id);
   if (!d) return;
+  stopCheck();
   checking.id = id;
   $("checkFile").textContent = $("checkFile").title = d.filename || d.title;
   $("checkForm").elements.checksum.value = "";
   showCheck("");
-  $("checkDialog").showModal();
+  if (!$("checkDialog").open) $("checkDialog").showModal();
   $("checkForm").elements.checksum.focus();
 }
 
@@ -2299,7 +2305,8 @@ async function runCheck() {
   if (!res.ok) showCheck("bad", "alert", res.error);
   else if (res.data.match) showCheck("ok", "check", "The file matches this checksum.");
   else showCheck("bad", "alert", "The file does not match this checksum.", [["Expected", res.data.expected], ["This file", res.data.actual]]);
-  input.focus(); // the Verify button was disabled, which drops its focus
+  // Disabling the Verify button drops its focus. Someone who moved on to Close keeps theirs.
+  if (!$("checkForm").contains(document.activeElement)) input.focus();
 }
 
 function renderSettings() {
@@ -2761,12 +2768,15 @@ function wire() {
   });
   $("checkForm").elements.checksum.addEventListener("input", () => showCheck(""));
   $("checkClose").onclick = () => checkDialog.close();
+  // Selecting a checksum with the mouse can end outside the dialog, which must not close it.
+  let pressedOutside = false;
+  checkDialog.addEventListener("mousedown", (e) => pressedOutside = e.target === checkDialog);
   checkDialog.addEventListener("click", (e) => {
-    if (e.target === checkDialog) checkDialog.close();
+    if (pressedOutside && e.target === checkDialog) checkDialog.close();
   });
+  // The close event comes a moment after the dialog closes. By then it can be open for another file.
   checkDialog.addEventListener("close", () => {
-    checking.run++;
-    downy.cancelChecksum();
+    if (!checkDialog.open) stopCheck();
   });
 
   const chooseFolder = async () => {

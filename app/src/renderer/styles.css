@@ -760,7 +760,7 @@ body:has(.main:not([data-view="idle"])) .sky::after { opacity: 1; }
   width: 100%; height: 34px; padding: 0 10px; border-radius: 11px; border: 1px solid var(--line);
   background: var(--inset-glass); color: var(--text); font: 12px ui-monospace, "Cascadia Mono", Consolas, monospace; user-select: text;
 }
-.check-result:empty { display: none; }
+.check-result:empty { margin-top: -16px; } /* takes back the gap, but stays there for screen readers */
 .check-line { display: flex; align-items: flex-start; gap: 8px; margin: 0; color: var(--text-soft); font-size: 13.5px; line-height: 1.4; }
 .check-line .ic { width: 16px; height: 16px; flex: none; margin-top: 1px; }
 .check-result[data-kind="busy"] .ic { color: var(--accent-hi); animation: spin 1s linear infinite; }

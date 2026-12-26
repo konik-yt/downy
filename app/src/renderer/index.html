@@ -438,7 +438,7 @@
   </form>
 </dialog>
 
-<dialog class="limit-dialog check-dialog" id="checkDialog" aria-labelledby="checkTitle">
+<dialog class="limit-dialog check-dialog" id="checkDialog" aria-labelledby="checkTitle" aria-describedby="checkFile">
   <form method="dialog" class="limit-form" id="checkForm" novalidate>
     <div>
       <h2 class="limit-title" id="checkTitle">Verify checksum</h2>
@@ -446,7 +446,7 @@
     </div>
     <label class="check-field">
       <span>SHA-256 from the download page</span>
-      <input type="text" class="check-input" name="checksum" autocomplete="off" spellcheck="false" aria-describedby="checkResult">
+      <input type="text" class="check-input" name="checksum" autocomplete="off" spellcheck="false">
     </label>
     <div class="check-result" id="checkResult" role="status"></div>
     <div class="limit-actions">
