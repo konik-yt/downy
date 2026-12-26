@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const { once } = require("events");
 const { ChecksumCheck, parseSha256 } = require("../src/main/checksum");
 const { randomBytes, tempDir } = require("./helpers");
 
@@ -63,12 +64,27 @@ test("a download that is a folder, unfinished or gone from the list is refused",
   await assert.rejects(check.verify("gone", sha256("x")), /no longer in the list/);
 });
 
+// Resolves with the stream of the next file the check opens, once that file is open.
+function nextRead(t) {
+  const open = fs.createReadStream;
+  return new Promise((resolve) => {
+    t.mock.method(fs, "createReadStream", (...args) => {
+      const stream = open(...args);
+      stream.once("open", () => resolve(stream));
+      return stream;
+    }, { times: 1 });
+  });
+}
+
 test("cancel stops a check and lets go of the file", async (t) => {
   const { file, check } = finished(t, randomBytes(8 * MB));
-  const running = check.verify("a", sha256("x"));
+  const reading = nextRead(t);
+  const running = assert.rejects(check.verify("a", sha256("x")), /stopped/);
+  const stream = await reading;
   check.cancel();
-  await assert.rejects(running, /stopped/);
-  fs.rmSync(file);
+  await running;
+  if (!stream.closed) await once(stream, "close");
+  assert.ok(stream.bytesRead < fs.statSync(file).size, "the rest of the file was not read");
   check.cancel(); // nothing is running, so this does nothing
 });
 
@@ -76,7 +92,9 @@ test("a second check stops the first and still gets its own answer", async (t) =
   const { file, jobs, check } = finished(t, randomBytes(8 * MB));
   jobs.b = { status: "done", filepath: `${file}.b` };
   fs.writeFileSync(jobs.b.filepath, "second");
+  const reading = nextRead(t);
   const first = assert.rejects(check.verify("a", sha256("x")), /stopped/);
+  await reading;
   const second = check.verify("b", sha256("second"));
   await first;
   assert.equal((await second).match, true);
