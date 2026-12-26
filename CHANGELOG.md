@@ -2,6 +2,12 @@
 
 What changed for people who use Downy. The Release workflow copies the section for the version it builds into the GitHub release.
 
+## Unreleased
+
+### Added
+
+- `downy completion powershell` prints a script that completes `downy` commands and their options when you press Tab in PowerShell. [docs/agents.md](docs/agents.md#tab-completion-in-powershell) has the setup.
+
 ## 3.5.3
 
 ### Added
