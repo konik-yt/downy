@@ -152,6 +152,7 @@ Commands:
   remove <id>        Take a download off the list
   clear              Clear finished and failed downloads off the list
   wait <id>          Block until a download finishes, fails, or is cancelled
+  completion <shell> Print a tab completion script (shell: powershell)
   help [command]     Show help for the CLI or a specific command
 
 Global options:
@@ -165,9 +166,9 @@ Global options:
 JSON output behavior:
   --json forces JSON. When stdout is not a TTY (piped/captured by an agent),
   stdout automatically emits a single JSON value. Pass --no-json to force plain
-  text. --help always prints plain text (even with --json). Errors are always
-  written to stderr (as JSON when in JSON mode) and nothing is written to
-  stdout on failure. Never prompts or reads stdin.
+  text. --help and completion always print plain text (even with --json).
+  Errors are always written to stderr (as JSON when in JSON mode) and nothing
+  is written to stdout on failure. Never prompts or reads stdin.
 
 Rate format (--limit on add):
   0                  No per-download limit (global speed limit still applies)
@@ -476,6 +477,31 @@ Exit codes:
 Examples:
   downy wait abc123
   downy wait abc123 --timeout 120 --json`,
+
+  completion: `Usage:
+  downy completion powershell
+
+Print a script that completes downy commands and options when you press Tab in
+Windows PowerShell 5.1 or PowerShell 7. It does not start or contact Downy.
+
+Arguments:
+  <shell>  powershell (required)
+
+Setup:
+  Add this line to your PowerShell profile (notepad $PROFILE), then open a new
+  terminal:
+    downy completion powershell | Out-String | Invoke-Expression
+
+Output:
+  The script as plain text (even with --json)
+
+Exit codes:
+  0  Success
+  2  Missing or unknown shell, or extra arguments
+
+Examples:
+  downy completion powershell
+  downy completion powershell | Out-String | Invoke-Expression`,
 });
 
 function helpText(command = null) {

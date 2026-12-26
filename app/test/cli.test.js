@@ -6,13 +6,13 @@ const http = require("http");
 const net = require("net");
 const os = require("os");
 const path = require("path");
-const { spawn } = require("child_process");
+const { spawn, spawnSync } = require("child_process");
 
 const { Manager } = require("../src/main/manager");
 const { Settings } = require("../src/main/settings");
 const { EXIT } = require("../src/cli/errors");
 const { createClient, resolvePort } = require("../src/cli/client");
-const { parseArgs, parseRate } = require("../src/cli/parse");
+const { parseArgs, parseRate, COMMANDS, GLOBAL_OPTIONS } = require("../src/cli/parse");
 const { run: runCliInProcess } = require("../src/cli/downy");
 
 const APP_DIR = path.resolve(__dirname, "..");
@@ -661,7 +661,7 @@ test("help and version flags output expected documentation and package version",
   const rootHelp = await runCli(["--help"]);
   assert.equal(rootHelp.code, EXIT.OK, rootHelp.stderr);
   assert.equal(rootHelp.stderr, "");
-  for (const cmd of ["add", "list", "status", "pause", "resume", "cancel", "remove", "clear", "wait"]) {
+  for (const cmd of COMMANDS.keys()) {
     assert.match(rootHelp.stdout, new RegExp(`\\b${cmd}\\b`), `Root help missing command ${cmd}`);
   }
   assert.match(rootHelp.stdout, /--json/);
@@ -670,7 +670,7 @@ test("help and version flags output expected documentation and package version",
     assert.match(rootHelp.stdout, new RegExp(`^\\s*${code}\\s+`, "m"), `Root help missing exit code ${code}`);
   }
 
-  for (const cmd of ["add", "list", "status", "pause", "resume", "cancel", "remove", "clear", "wait"]) {
+  for (const cmd of ["add", "list", "status", "pause", "resume", "cancel", "remove", "clear", "wait", "completion"]) {
     const cmdHelp = await runCli([cmd, "--help"]);
     assert.equal(cmdHelp.code, EXIT.OK, `Help failed for ${cmd}: ${cmdHelp.stderr}`);
     assert.equal(cmdHelp.stderr, "");
@@ -901,7 +901,112 @@ test("parseRate and parseArgs validate rates, options, and commands", () => {
   assert.equal(parsedList.options.limit, 5);
 });
 
+async function runCompletion(argv) {
+  let stdout = "";
+  let stderr = "";
+  const code = await runCliInProcess(argv, {
+    stdout: { write(chunk) { stdout += chunk; } },
+    stderr: { write(chunk) { stderr += chunk; } },
+    stdoutIsTTY: true,
+    createClient: () => assert.fail("completion must not talk to Downy"),
+  });
+  return { code, stdout, stderr };
+}
+
+test("completion powershell prints every command with its options and never creates a client", async () => {
+  const res = await runCompletion(["completion", "powershell"]);
+  assert.equal(res.code, EXIT.OK, res.stderr);
+  assert.match(res.stdout, /Register-ArgumentCompleter -Native/);
+  // eslint-disable-next-line no-control-regex
+  assert.match(res.stdout, /^[\x00-\x7f]*$/);
+
+  const lines = res.stdout.split("\n");
+  for (const [command, { options }] of COMMANDS) {
+    const line = lines.find((l) => l.trim().startsWith(`'${command}' = `));
+    assert.ok(line, `Script is missing command ${command}`);
+    for (const name of options.flatMap((o) => o.names)) {
+      assert.ok(line.includes(`'${name}'`), `Script is missing ${name} of ${command}`);
+    }
+  }
+  const globals = lines.find((l) => l.includes("$globalOptions = "));
+  for (const name of GLOBAL_OPTIONS.flatMap((o) => o.names)) {
+    assert.ok(globals.includes(`'${name}'`), `Script is missing global option ${name}`);
+  }
+
+  assert.equal((await runCompletion(["completion", "powershell", "--json"])).stdout, res.stdout);
+});
+
+test("completion refuses a missing shell, an unknown shell and extra arguments", async () => {
+  for (const argv of [["completion"], ["completion", "bash"], ["completion", "powershell", "x"], ["completion", "powershell", "--all"]]) {
+    const res = await runCompletion(argv);
+    assert.equal(res.code, EXIT.USAGE, argv.join(" "));
+    assert.equal(res.stdout, "");
+  }
+});
+
 if (process.platform === "win32") {
+  // Windows PowerShell 5.1 comes with Windows. PowerShell 7 (pwsh) is tested where it is installed.
+  for (const shell of ["powershell.exe", "pwsh.exe"]) {
+    const missing = spawnSync("where.exe", [shell], { windowsHide: true }).status !== 0;
+    test(`the completion script completes commands and options in ${shell}`, { skip: missing && `${shell} is not installed` }, async () => {
+      const commands = [...COMMANDS.keys()];
+      const globals = GLOBAL_OPTIONS.flatMap((o) => o.names);
+      const optionsOf = (command) => COMMANDS.get(command).options.flatMap((o) => o.names);
+      const cases = [
+        ["downy ", commands],
+        ["downy c", ["cancel", "clear", "completion"]],
+        ["downy.cmd li", ["list"]],
+        ["downy.ps1 li", ["list"]],
+        ["downy --n", ["--no-json", "--no-start"]],
+        ["downy add ", [...optionsOf("add"), ...globals]],
+        ["downy add --l", ["--limit"]],
+        ["downy.cmd list --s", ["--status"]],
+        ["downy pause --a", ["--all"]],
+        // A value is not a command or an argument, even when it looks like one.
+        ["downy --port 9614 li", ["list"]],
+        ["downy add --name list --c", ["--connections"]],
+        ["downy help cl", ["clear"]],
+        ["downy completion p", ["powershell"]],
+        ["downy add --name -- --c", ["--connections"]],
+        ["downy add --dir --l", []],
+        ["downy --port --j", []],
+        ["downy help add cl", []],
+        // Options end at `--`.
+        ["downy.cmd -- a", ["add"]],
+        ["downy.cmd -- --j", []],
+        ["downy.cmd add -- --l", []],
+        // PowerShell takes the quotes off before downy gets the word.
+        ['downy "add" --l', ["--limit"]],
+        ["downy '--port' 9614 li", ["list"]],
+        ["downy add '--dir' --l", []],
+        // The CLI refuses a command in capitals.
+        ["downy ADD --l", []],
+        // No match of its own, so PowerShell looks for file names.
+        ["downy add --dir zz-no-such-file", []],
+        ["downy nonsense --j", []],
+      ];
+      const script = [
+        "Set-StrictMode -Version Latest",
+        "$ErrorActionPreference = 'Stop'",
+        "function Complete($line) { @((TabExpansion2 $line $line.Length).CompletionMatches | ForEach-Object { $_.CompletionText }) -join ' ' }",
+        "downy completion powershell | Out-String | Invoke-Expression",
+        ...cases.map(([line]) => `Complete '${line.replace(/'/g, "''")}'`),
+      ].join("\n");
+
+      const env = { ...process.env, DOWNY_NO_AUTOSTART: "1" };
+      const pathKey = Object.keys(env).find((k) => k.toLowerCase() === "path") || "PATH";
+      env[pathKey] = `${path.join(APP_DIR, "bin")}${path.delimiter}${env[pathKey] || ""}`;
+      const res = await runProcess(shell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], {
+        env,
+        timeoutMs: 120000,
+      });
+      assert.equal(res.code, 0, res.stderr);
+      assert.equal(res.stderr, "");
+      const got = res.stdout.split(/\r?\n/);
+      cases.forEach(([line, expected], i) => assert.equal(got[i], expected.join(" "), `Completing "${line}"`));
+    });
+  }
+
   test("Windows launcher shim downy.cmd runs --version and returns JSON", async () => {
     const res = await runProcess("cmd.exe", ["/c", CMD_SHIM_PATH, "--version"], {
       env: { ...process.env, DOWNY_NO_AUTOSTART: "1" },

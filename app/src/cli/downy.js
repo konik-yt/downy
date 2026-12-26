@@ -3,6 +3,7 @@ const fs = require("fs");
 const path = require("path");
 const { EXIT, CliError } = require("./errors");
 const { parseArgs } = require("./parse");
+const { completionScript } = require("./completion");
 const {
   formatDownloadDetail,
   formatDownloadTable,
@@ -60,6 +61,11 @@ async function run(argv = [], io = {}) {
     if (parsed.version) {
       const version = readVersion();
       stdout.write(jsonMode ? `${JSON.stringify({ version })}\n` : `downy ${version}\n`);
+      return EXIT.OK;
+    }
+
+    if (parsed.command === "completion") {
+      stdout.write(`${completionScript(parsed.options.shell)}\n`);
       return EXIT.OK;
     }
 

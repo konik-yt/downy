@@ -10,18 +10,8 @@ const MAX_PORT = 65535;
 const MIN_LIST_LIMIT = 0;
 const MAX_LIST_LIMIT = 1000;
 
-const COMMANDS = new Set([
-  "add",
-  "list",
-  "status",
-  "pause",
-  "resume",
-  "cancel",
-  "remove",
-  "clear",
-  "wait",
-  "help",
-]);
+// The shells `downy completion` can print a script for.
+const SHELLS = ["powershell"];
 
 const RATE_MULTIPLIERS = Object.freeze({
   "": 1,
@@ -241,6 +231,62 @@ function splitFlag(token) {
   };
 }
 
+// Every option the parser accepts. `names` lists its spellings and `key` is where the result goes.
+// An option with `parse` takes a value, and one with `value` is a plain flag.
+// `downy completion` prints its names from this table and from COMMANDS.
+const GLOBAL_OPTIONS = [
+  { names: ["--json"], key: "json", value: true },
+  { names: ["--no-json"], key: "json", value: false },
+  { names: ["--port"], key: "port", parse: parsePort },
+  { names: ["--no-start"], key: "noStart", value: true },
+  { names: ["--help", "-h"], key: "help", value: true },
+  { names: ["--version", "-v"], key: "version", value: true },
+];
+
+const ALL_OPTION = { names: ["--all"], key: "all", value: true };
+const TIMEOUT_OPTION = {
+  names: ["--timeout"],
+  key: "timeoutMs",
+  parse: (raw) => parsePositiveSeconds(raw, "--timeout"),
+};
+
+// `args` lists the words a command takes as its argument, when they are known.
+const COMMANDS = new Map([
+  ["add", {
+    options: [
+      { names: ["--dir", "-d"], key: "dir", parse: validateDir },
+      { names: ["--name", "-n"], key: "name", parse: validateName },
+      { names: ["--connections", "-c"], key: "connections", parse: parseConnections },
+      { names: ["--limit", "-l"], key: "limit", parse: parseRate },
+      { names: ["--wait", "-w"], key: "wait", value: true },
+      TIMEOUT_OPTION,
+    ],
+  }],
+  ["list", {
+    options: [
+      { names: ["--status", "-s"], key: "status", parse: validateStatus },
+      { names: ["--limit", "-l"], key: "limit", parse: parseListLimit },
+    ],
+  }],
+  ["status", { options: [] }],
+  ["pause", { options: [ALL_OPTION] }],
+  ["resume", { options: [ALL_OPTION] }],
+  ["cancel", { options: [] }],
+  ["remove", { options: [] }],
+  ["clear", {
+    options: [{ names: ["--status", "-s"], key: "status", parse: validateClearStatus }],
+  }],
+  ["wait", { options: [TIMEOUT_OPTION] }],
+  ["completion", { options: [], args: SHELLS }],
+  ["help", { options: [] }],
+]);
+// `help` takes any command name.
+COMMANDS.get("help").args = [...COMMANDS.keys()];
+
+function findOption(options, name) {
+  return options.find((option) => option.names.includes(name));
+}
+
 function parseArgs(argv = [], { cwd = process.cwd() } = {}) {
   const args = Array.isArray(argv) ? argv : [];
   const global = {
@@ -248,8 +294,7 @@ function parseArgs(argv = [], { cwd = process.cwd() } = {}) {
     port: null,
     noStart: false,
   };
-  let help = false;
-  let version = false;
+  const info = { help: false, version: false };
   let command = null;
   const positionals = [];
   const rawOptions = {};
@@ -294,97 +339,21 @@ function parseArgs(argv = [], { cwd = process.cwd() } = {}) {
     if (token.startsWith("-") && token !== "-") {
       const { name, hasInlineValue, inlineValue } = splitFlag(token);
 
-      if (name === "--json") {
-        rejectInlineValue(name, hasInlineValue);
-        global.json = true;
-        continue;
-      }
-      if (name === "--no-json") {
-        rejectInlineValue(name, hasInlineValue);
-        global.json = false;
-        continue;
-      }
-      if (name === "--no-start") {
-        rejectInlineValue(name, hasInlineValue);
-        global.noStart = true;
-        continue;
-      }
-      if (name === "--port") {
-        global.port = parsePort(consumeValue(name, hasInlineValue, inlineValue, indexRef));
-        continue;
-      }
-      if (name === "-h" || name === "--help") {
-        rejectInlineValue(name, hasInlineValue);
-        help = true;
-        continue;
-      }
-      if (name === "-v" || name === "--version") {
-        rejectInlineValue(name, hasInlineValue);
-        version = true;
-        continue;
-      }
-
-      if (command === null) {
+      const globalOption = findOption(GLOBAL_OPTIONS, name);
+      if (!globalOption && command === null) {
         throw usageError(`Unknown option: ${name}`);
       }
-
-      if (command === "add") {
-        if (name === "--dir" || name === "-d") {
-          rawOptions.dir = validateDir(consumeValue(name, hasInlineValue, inlineValue, indexRef), cwd);
-          continue;
-        }
-        if (name === "--name" || name === "-n") {
-          rawOptions.name = validateName(consumeValue(name, hasInlineValue, inlineValue, indexRef));
-          continue;
-        }
-        if (name === "--connections" || name === "-c") {
-          rawOptions.connections = parseConnections(consumeValue(name, hasInlineValue, inlineValue, indexRef));
-          continue;
-        }
-        if (name === "--limit" || name === "-l") {
-          rawOptions.limit = parseRate(consumeValue(name, hasInlineValue, inlineValue, indexRef));
-          continue;
-        }
-        if (name === "--wait" || name === "-w") {
+      const option = globalOption || findOption(COMMANDS.get(command).options, name);
+      if (option) {
+        let value = option.value;
+        if (option.parse) {
+          value = option.parse(consumeValue(name, hasInlineValue, inlineValue, indexRef), cwd);
+        } else {
           rejectInlineValue(name, hasInlineValue);
-          rawOptions.wait = true;
-          continue;
         }
-        if (name === "--timeout") {
-          rawOptions.timeoutMs = parsePositiveSeconds(
-            consumeValue(name, hasInlineValue, inlineValue, indexRef),
-            "--timeout"
-          );
-          continue;
-        }
-      } else if (command === "list") {
-        if (name === "--status" || name === "-s") {
-          rawOptions.status = validateStatus(consumeValue(name, hasInlineValue, inlineValue, indexRef));
-          continue;
-        }
-        if (name === "--limit" || name === "-l") {
-          rawOptions.limit = parseListLimit(consumeValue(name, hasInlineValue, inlineValue, indexRef));
-          continue;
-        }
-      } else if (command === "pause" || command === "resume") {
-        if (name === "--all") {
-          rejectInlineValue(name, hasInlineValue);
-          rawOptions.all = true;
-          continue;
-        }
-      } else if (command === "clear") {
-        if (name === "--status" || name === "-s") {
-          rawOptions.status = validateClearStatus(consumeValue(name, hasInlineValue, inlineValue, indexRef));
-          continue;
-        }
-      } else if (command === "wait") {
-        if (name === "--timeout") {
-          rawOptions.timeoutMs = parsePositiveSeconds(
-            consumeValue(name, hasInlineValue, inlineValue, indexRef),
-            "--timeout"
-          );
-          continue;
-        }
+        const target = !globalOption ? rawOptions : option.key in info ? info : global;
+        target[option.key] = value;
+        continue;
       }
 
       throw usageError(`Unknown option for "${command}": ${name}`);
@@ -400,11 +369,11 @@ function parseArgs(argv = [], { cwd = process.cwd() } = {}) {
     }
   }
 
-  if (version) {
+  if (info.version) {
     return { help: false, version: true, command: null, global, options: {} };
   }
 
-  if (help) {
+  if (info.help) {
     const target = command === "help" ? (positionals[0] || null) : command;
     if (command === "help" && positionals.length > 1) {
       throw usageError(`Unexpected argument: ${positionals[1]}`);
@@ -549,6 +518,27 @@ function parseArgs(argv = [], { cwd = process.cwd() } = {}) {
     };
   }
 
+  if (command === "completion") {
+    if (positionals.length === 0) {
+      throw usageError(`completion requires a shell: ${SHELLS.join(", ")}.`);
+    }
+    if (positionals.length > 1) {
+      throw usageError(`Unexpected argument: ${positionals[1]}`);
+    }
+    if (!SHELLS.includes(positionals[0])) {
+      throw usageError(`Unknown shell "${positionals[0]}". Expected: ${SHELLS.join(", ")}.`);
+    }
+    return {
+      help: false,
+      version: false,
+      command,
+      global,
+      options: {
+        shell: positionals[0],
+      },
+    };
+  }
+
   throw usageError(`Unknown command: ${command}`);
 }
 
@@ -559,4 +549,5 @@ module.exports = {
   parsePositiveSeconds,
   validateUrl,
   COMMANDS,
+  GLOBAL_OPTIONS,
 };
