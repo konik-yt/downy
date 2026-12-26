@@ -2,7 +2,21 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("fs");
 const path = require("path");
-const { spaceNeeds, findShort, shortMessage, fullMessage, freeBytes, saysFull, sizes } = require("../src/main/space");
+const { EventEmitter } = require("events");
+const cp = require("child_process");
+// Stands in for ffmpeg and yt-dlp, which fail after printing `prints`. The manager takes spawn when it loads.
+let prints = [];
+cp.spawn = () => {
+  const proc = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), exitCode: 1 });
+  setImmediate(() => {
+    for (const s of prints) proc.stderr.emit("data", s);
+    proc.emit("close", 1);
+  });
+  return proc;
+};
+const { Manager } = require("../src/main/manager");
+const tools = require("../src/main/tools");
+const { spaceNeeds, findShort, shortMessage, fullMessage, freeBytes, sizes } = require("../src/main/space");
 const { buildOptions } = require("../src/main/formats");
 const { tempDir } = require("./helpers");
 
@@ -58,8 +72,10 @@ test("the result counts for ZIP files, videos and clips, and not for audio that 
   assert.equal(await need({ kind: "audio", streams: [st(100)] }), 198);
   assert.equal(await need({ kind: "audio", streams: [st(100, { ext: "webm" })] }), 100);
   assert.equal(await need({ kind: "mp3", streams: [st(100)] }), 100);
-  // A tenth of a stream that is downloaded whole.
-  assert.equal(await need({ kind: "video", duration: 100, clip: { start: 0, end: 10 }, streams: [st(1000)] }), 1098);
+  // A clip is cut out of streams that hold more than the clip, whether they are whole or only its fragments.
+  const clip = { kind: "video", duration: 100, clip: { start: 0, end: 10 } };
+  assert.equal(await need({ ...clip, streams: [st(1000)] }), 1000);
+  assert.equal(await need({ ...clip, streams: [st(10, { part: "init" }), st(500, { part: "data" })] }), 510);
 });
 
 test("sizes that are only estimated never refuse a download", async (t) => {
@@ -70,6 +86,8 @@ test("sizes that are only estimated never refuse a download", async (t) => {
   for (const job of [http, ytdlp]) assert.deepEqual(bytes(await spaceNeeds(job, { partsDir, targetDir })), [0]);
   // Once the drive is full, the estimate is good enough for the message.
   assert.deepEqual(bytes(await spaceNeeds(ytdlp, { partsDir, targetDir, estimates: true })), [3000]);
+  const joined = { ...ytdlp, selector: "137+140", downloaded: 5000 };
+  assert.deepEqual(bytes(await spaceNeeds(joined, { partsDir, targetDir, estimates: true })), [4900]);
 });
 
 test("the message names the drive and two different numbers", { skip: process.platform !== "win32" && "drive letters" }, () => {
@@ -90,9 +108,31 @@ test("free space is read from the drive, and is null when the drive doesn't answ
   assert.equal(await freeBytes(path.join(dir, "missing")), null);
 });
 
-test("ffmpeg and yt-dlp errors about a full drive are recognised", () => {
-  assert.ok(saysFull("av_interleaved_write_frame(): No space left on device"));
-  assert.ok(saysFull("ERROR: unable to write data: [Errno 28] No space left on device"));
-  assert.ok(saysFull("ERROR: [WinError 112] Es steht nicht genug Speicherplatz auf dem Datenträger zur Verfügung"));
-  assert.ok(!saysFull("ERROR: The server answered 500"));
+test("a folder that links to another place is named by where it leads", { skip: process.platform !== "win32" && "junctions" }, async (t) => {
+  const root = fs.realpathSync(tempDir(t));
+  fs.mkdirSync(path.join(root, "real"));
+  fs.symlinkSync(path.join(root, "real"), path.join(root, "link"), "junction");
+  const [need] = await spaceNeeds(file(1), { partsDir: path.join(root, "link", "parts"), targetDir: root });
+  assert.equal(need.dir, path.join(root, "real"));
+  assert.match(shortMessage({ dir: "\\\\?\\D:\\Downy", bytes: 2, free: 1 }), /on drive D\./);
+});
+
+test("ffmpeg and yt-dlp say the drive is full in any line they print", async (t) => {
+  const root = tempDir(t);
+  const m = new Manager({ dataDir: path.join(root, "data"), cache: {}, settings: { get: () => ({ downloadDir: root, connections: 1, maxActive: 1 }) } });
+  t.after(() => m.shutdown());
+  t.mock.method(tools, "find", () => "tool");
+  const job = { id: "y", kind: "video", mode: "ytdlp", title: "x", url: "https://x/", selector: "b", streams: [] };
+  const code = async (run, ...lines) => {
+    prints = lines;
+    return run().then(() => "no error", (e) => e.code);
+  };
+  const rt = () => ({ ctrl: new AbortController() });
+  const ffmpeg = () => m.ffmpeg([], job, rt());
+  const ytdlp = () => m.runYtdlp(job, rt());
+  assert.equal(await code(ffmpeg, "av_interleaved_write_frame(): No space left on device\n", "Conversion failed!\n"), "ENOSPC");
+  assert.equal(await code(ffmpeg, "Invalid data found\n"), undefined);
+  assert.equal(await code(ytdlp, "av_interleaved_write_frame(): No space left on device\n", "ERROR: Postprocessing: Conversion failed!\n"), "ENOSPC");
+  assert.equal(await code(ytdlp, "ERROR: [WinError 112] Es steht nicht genug Speicherplatz auf dem Datenträger zur Verfügung\n"), "ENOSPC");
+  assert.equal(await code(ytdlp, "ERROR: The server answered 500\n"), undefined);
 });

@@ -6,17 +6,22 @@
 // and shows the same message then.
 const fs = require("fs");
 const path = require("path");
+const { promisify } = require("util");
 const { estimate } = require("./clip");
 const { streamDone } = require("./segmented");
 
 // Joining copies the streams into one file. MP4 describes the same frames in a little less room
 // than the pieces a site sends, so the result can come out slightly smaller than their sum.
 const JOINED = 0.98;
+// Not fs.promises.realpath, which turns the letter of a mapped network drive into its share.
+const realpath = promisify(fs.realpath);
 const UNITS = ["B", "KB", "MB", "GB", "TB"];
 const FULL_RE = /no space left on device|\[Errno 28\]|\[WinError 112\]/i;
 
 // What ffmpeg and yt-dlp print when the drive is full.
 const saysFull = (text) => FULL_RE.test(text);
+// The error of a tool that failed. output is all it printed, since the last line often leaves out the cause.
+const toolError = (message, output) => Object.assign(new Error(message), saysFull(output) ? { code: "ENOSPC" } : {});
 const isFull = (err) => err?.code === "ENOSPC" || err?.cause?.code === "ENOSPC";
 
 const unitOf = (n) => {
@@ -39,7 +44,7 @@ function sizes(need, free) {
 // "drive D", or the share or folder when there is no drive letter.
 function driveName(dir) {
   const root = path.parse(path.resolve(dir)).root;
-  const letter = /^([a-z]):/i.exec(root);
+  const letter = /^(?:\\\\\?\\)?([a-z]):/i.exec(root);
   if (letter) return `drive ${letter[1].toUpperCase()}`;
   return root.length > 1 ? root.replace(/[\\/]+$/, "") : `the drive of ${dir}`;
 }
@@ -55,11 +60,19 @@ async function freeBytes(dir) {
   }
 }
 
+// The folder a link leads to, so the message names the drive that is full. A drive mounted in a
+// folder has no letter, only an id nobody knows, and keeps the path it was reached by.
+async function follow(dir) {
+  const real = await realpath(dir).catch(() => dir);
+  return /^\\\\\?\\Volume/i.test(real) ? dir : real;
+}
+
 // The folder itself, or the closest one above it that exists, with the id of its drive.
 async function volumeOf(dir) {
   for (let at = path.resolve(dir); ; at = path.dirname(at)) {
     try {
-      return { dir: at, dev: (await fs.promises.stat(at)).dev };
+      const { dev } = await fs.promises.stat(at);
+      return { dir: await follow(at), dev };
     } catch {
       if (path.dirname(at) === at) return null;
     }
@@ -80,12 +93,13 @@ async function streamNeed(st, size) {
 }
 
 // The bytes of the finished file. A file on the same drive is renamed and takes no extra room.
-function resultSize(j, sizeOf, sameDrive) {
+function resultSize(j, sizeOf, sameDrive, estimates) {
   if (j.zip) return j.zip.entries.reduce((n, e) => n + (e.size || 0), 0);
   if (j.kind === "file") return sameDrive ? 0 : sizeOf(j.streams[0]);
   // MP3, and M4A made from other audio, are encoded again, so nobody knows their size yet.
   if (j.kind === "mp3" || (j.kind === "audio" && j.streams[0]?.ext !== "m4a")) return 0;
-  // A clip's stream without an index is downloaded whole, and only the clip is kept.
+  // ffmpeg cuts a clip out of streams that hold more than the clip, so its size is only a guess.
+  if (j.clip && !estimates) return 0;
   const kept = (st) => (j.clip && !st.part ? estimate(sizeOf(st), j.clip, j.duration) : sizeOf(st));
   return Math.floor(j.streams.reduce((n, st) => n + kept(st), 0) * JOINED);
 }
@@ -111,13 +125,16 @@ async function spaceNeeds(j, { partsDir, targetDir, estimates = false }) {
   if (j.mode === "ytdlp") {
     // yt-dlp's sizes are estimates, and it keeps its own part files.
     const total = estimates ? j.expected || 0 : 0;
-    await add(partsDir, Math.max(0, total - (j.downloaded || 0)), true);
+    // It joins separate video and audio next to the parts, then moves the result.
+    const joined = /\+/.test(j.selector || "") ? Math.floor(total * JOINED) : 0;
+    await add(partsDir, Math.max(0, total - (j.downloaded || 0)) + joined, true);
     const sameDrive = target && volumes.has(target.dev);
     await add(targetDir, sameDrive ? 0 : total, false);
     return [...volumes.values()];
   }
+  if (!j.streams.length) await add(partsDir, 0, true); // a playlist video whose formats are not read yet
   for (const st of j.streams) await add(st.path ? path.dirname(st.path) : partsDir, await streamNeed(st, sizeOf(st)), true);
-  await add(targetDir, resultSize(j, sizeOf, !!target && volumes.has(target.dev)), false);
+  await add(targetDir, resultSize(j, sizeOf, !!target && volumes.has(target.dev), estimates), false);
   return [...volumes.values()];
 }
 
@@ -143,4 +160,4 @@ function fullMessage(needs) {
   return `Not enough space on ${names.join(" or ") || "the drive"}. Free some space, then try again.`;
 }
 
-module.exports = { spaceNeeds, findShort, shortMessage, fullMessage, freeBytes, isFull, saysFull, sizes, driveName };
+module.exports = { spaceNeeds, findShort, shortMessage, fullMessage, freeBytes, isFull, toolError, sizes, driveName };

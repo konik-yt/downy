@@ -841,6 +841,14 @@ test("a video needs room for the joined file next to its parts, and a full drive
   await m.runtime.get("vid")?.done;
   const again = once(m, "failed");
   m.resume("vid");
-  assert.match((await again)[0].error, /^Not enough space on /);
+  assert.match((await again)[0].error, /needs 2\.9 MB and 0 B is free/);
   assert.deepEqual(out, [".mp4"]);
+});
+
+test("a drive that is full before a playlist video's formats are read shows the message too", async (t) => {
+  t.mock.method(tools, "find", () => "ffmpeg");
+  const { m } = manager(t, { cache: { get: async () => { throw noSpace(); } } });
+  const failed = once(m, "failed");
+  m.commit(m.draftEntry({ id: "v", url: "https://www.youtube.com/watch?v=v", title: "One" }, "v720", ""));
+  assert.match((await failed)[0].error, /^Not enough space on .+\. Free some space, then try again\.$/);
 });

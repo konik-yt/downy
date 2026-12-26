@@ -1631,14 +1631,14 @@ class Manager extends EventEmitter {
   async run(j, rt) {
     try {
       if (j.kind !== "file" && !tools.find("ffmpeg")) throw new Error("ffmpeg was not found. Open Settings in Downy and click Install tools.");
-      if (j.pick && !j.streams.length) await this.resolvePick(j, rt);
       try {
+        if (j.pick && !j.streams.length) await this.resolvePick(j, rt);
         if (j.mode === "ytdlp") await this.runYtdlp(j, rt);
         else await this.runSegmented(j, rt);
         if (j.mode === "segmented") await this.postProcess(j, rt);
       } catch (e) {
         // Awaited here and not in the catch below, which has to read pausing and cancelling and set the status in one go.
-        throw space.isFull(e) ? await this.fullError(j, e) : e;
+        throw space.isFull(e) && !rt.ctrl.signal.aborted ? await this.fullError(j, e) : e;
       }
       if (!j.zip) markFromInternet(j.filepath, j.url, j.streams?.[0]?.headers?.Referer); // extract marks each file
       j.status = "done";
@@ -1673,7 +1673,7 @@ class Manager extends EventEmitter {
   }
 
   spaceNeeds(j, estimates) {
-    const partsDir = (j.mode === "ytdlp" && j.tempDir) || this.partsDir();
+    const partsDir = (j.mode === "ytdlp" && j.tempDir) || path.join(this.dataDir, "parts");
     return space.spaceNeeds(j, { partsDir, targetDir: this.dirFor(j).abs, estimates });
   }
 
@@ -1921,7 +1921,7 @@ class Manager extends EventEmitter {
         rt.proc = null;
         if (rt.ctrl.signal.aborted) reject(new AbortError());
         else if (code === 0) resolve();
-        else reject(Object.assign(new Error(err.trim().split(/\r?\n/).pop() || `ffmpeg failed (${code})`), space.saysFull(err) ? { code: "ENOSPC" } : {}));
+        else reject(space.toolError(err.trim().split(/\r?\n/).pop() || `ffmpeg failed (${code})`, err));
       });
     });
   }
@@ -2015,10 +2015,7 @@ class Manager extends EventEmitter {
           rt.respawn = false;
           this.runYtdlp(j, rt).then(resolve, reject);
         } else if (code === 0) resolve();
-        else {
-          const message = tail.filter((t) => t.startsWith("ERROR")).pop() || tail.pop() || "yt-dlp failed";
-          reject(Object.assign(new Error(message), space.saysFull(message) ? { code: "ENOSPC" } : {}));
-        }
+        else reject(space.toolError(tail.filter((t) => t.startsWith("ERROR")).pop() || tail.at(-1) || "yt-dlp failed", tail.join("\n")));
       });
       rt.ctrl.signal.addEventListener("abort", () => killTree(proc), { once: true });
     });
