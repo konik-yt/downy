@@ -967,15 +967,30 @@ if (process.platform === "win32") {
         ["downy add --name list --c", ["--connections"]],
         ["downy help cl", ["clear"]],
         ["downy completion p", ["powershell"]],
+        ["downy add --name -- --c", ["--connections"]],
+        ["downy add --dir --l", []],
+        ["downy --port --j", []],
+        ["downy help add cl", []],
+        // Options end at `--`.
         ["downy.cmd -- a", ["add"]],
+        ["downy.cmd -- --j", []],
+        ["downy.cmd add -- --l", []],
+        // PowerShell takes the quotes off before downy gets the word.
+        ['downy "add" --l', ["--limit"]],
+        ["downy '--port' 9614 li", ["list"]],
+        ["downy add '--dir' --l", []],
+        // The CLI refuses a command in capitals.
+        ["downy ADD --l", []],
         // No match of its own, so PowerShell looks for file names.
         ["downy add --dir zz-no-such-file", []],
         ["downy nonsense --j", []],
       ];
       const script = [
+        "Set-StrictMode -Version Latest",
         "$ErrorActionPreference = 'Stop'",
+        "function Complete($line) { @((TabExpansion2 $line $line.Length).CompletionMatches | ForEach-Object { $_.CompletionText }) -join ' ' }",
         "downy completion powershell | Out-String | Invoke-Expression",
-        ...cases.map(([line]) => `(TabExpansion2 '${line}' ${line.length}).CompletionMatches.CompletionText -join ' '`),
+        ...cases.map(([line]) => `Complete '${line.replace(/'/g, "''")}'`),
       ].join("\n");
 
       const env = { ...process.env, DOWNY_NO_AUTOSTART: "1" };

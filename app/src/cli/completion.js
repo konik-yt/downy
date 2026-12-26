@@ -43,6 +43,10 @@ ${table.join("\n")}
   foreach ($element in ($commandAst.CommandElements | Select-Object -Skip 1)) {
     if ($element.Extent.EndOffset -ge $cursorPosition) { break }
     $text = $element.Extent.Text
+    if ($element -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
+      # The value has no quotes around it, like the word downy gets.
+      $text = $element.Value
+    }
     if ($needsValue) {
       $needsValue = $false
     } elseif (-not $optionsEnded -and $text -eq '--') {
@@ -51,7 +55,7 @@ ${table.join("\n")}
       $needsValue = $globalTakesValue -ccontains $text -or
         ($command -and $commands[$command].TakesValue -ccontains $text)
     } elseif (-not $command) {
-      if (-not $commands.Contains($text)) { return }
+      if (@($commands.Keys) -cnotcontains $text) { return }
       $command = $text
     } else {
       $argumentCount++

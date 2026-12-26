@@ -86,7 +86,7 @@ Windows PowerShell and PowerShell 7 have separate profiles, so do this in each o
 
 The profile line runs the CLI once per new terminal, so the names always match the installed version. Pressing Tab does not run the CLI, start Downy or call its API, and download ids are not completed.
 
-Windows PowerShell 5.1 does not ask for completions when the word is only `-` or `--`. Press Tab after a space to see every option (`downy add` and a space), or type the first letter (`downy add --l`).
+Windows PowerShell 5.1 does not ask for completions when the word is only `--` or starts with a single dash, such as `-l`. Press Tab after a space to see every option (`downy add` and a space), or type the first letter (`downy add --l`).
 
 ### Running from source
 
