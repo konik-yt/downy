@@ -19,6 +19,7 @@ const subtitles = require("./subtitles");
 const { fromApp, lockDown } = require("./guard");
 const { testVar } = require("./dev");
 const { ListDelta } = require("./delta");
+const { ChecksumCheck } = require("./checksum");
 
 const ASSETS = path.join(__dirname, "..", "renderer", "assets");
 
@@ -438,6 +439,9 @@ if (!app.requestSingleInstanceLock()) {
     if (typeof text !== "string" || !text.trim()) throw new Error("No link to copy");
     clipboard.writeText(text);
   });
+  const checksum = new ChecksumCheck((id) => manager.get(id));
+  handle("checksum:verify", (id, value) => checksum.verify(String(id), value));
+  handle("checksum:cancel", () => checksum.cancel());
   handle("extension:show-folder", () => {
     extension.sync(); // put the files back if someone deleted them
     shell.openPath(extension.dir);
