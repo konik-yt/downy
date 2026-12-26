@@ -491,6 +491,8 @@ body:has(.main:not([data-view="idle"])) .sky::after { opacity: 1; }
 .mini-state { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--muted); font-size: 12.5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .mini-state .ic { width: 13px; height: 13px; flex: none; }
 .mini-state span { overflow: hidden; text-overflow: ellipsis; }
+/* An error can say what to do about it, so it gets two lines. The row keeps its height. */
+.mini[data-status="error"] .mini-state span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; line-height: 1.3; }
 .mini[data-status="done"] .mini-state { color: var(--faint); }
 .mini mark { background: color-mix(in srgb, var(--accent) 32%, transparent); color: inherit; border-radius: 3px; padding: 0; }
 .mini[data-status="error"] .mini-state, .mini[data-status="cancelled"] .mini-state { color: var(--rose-hi); }

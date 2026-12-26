@@ -15,6 +15,7 @@ const { detectRoutes } = require("./routes");
 const { parseClip, label: clipLabel, estimate: clipEstimate, planStream, split: splitStream } = require("./clip");
 const zip = require("./zip");
 const subtitles = require("./subtitles");
+const space = require("./space");
 const { eachLimited } = require("./grab");
 
 const ACTIVE = new Set(["downloading", "merging", "converting"]);
@@ -265,11 +266,12 @@ function videoFields(url, entry, option, clip) {
 }
 
 class Manager extends EventEmitter {
-  constructor({ dataDir, cache, settings }) {
+  constructor({ dataDir, cache, settings, freeBytes }) {
     super();
     this.dataDir = dataDir;
     this.cache = cache;
     this.settings = settings;
+    this.freeBytes = freeBytes; // only the tests set it, to fake the free space of a drive
     this.file = path.join(dataDir, "downloads.json");
     this.jobs = new Map();
     this.runtime = new Map(); // id -> { ctrl, proc, bytes, samples }
@@ -1629,10 +1631,15 @@ class Manager extends EventEmitter {
   async run(j, rt) {
     try {
       if (j.kind !== "file" && !tools.find("ffmpeg")) throw new Error("ffmpeg was not found. Open Settings in Downy and click Install tools.");
-      if (j.pick && !j.streams.length) await this.resolvePick(j, rt);
-      if (j.mode === "ytdlp") await this.runYtdlp(j, rt);
-      else await this.runSegmented(j, rt);
-      if (j.mode === "segmented") await this.postProcess(j, rt);
+      try {
+        if (j.pick && !j.streams.length) await this.resolvePick(j, rt);
+        if (j.mode === "ytdlp") await this.runYtdlp(j, rt);
+        else await this.runSegmented(j, rt);
+        if (j.mode === "segmented") await this.postProcess(j, rt);
+      } catch (e) {
+        // Awaited here and not in the catch below, which has to read pausing and cancelling and set the status in one go.
+        throw space.isFull(e) && !rt.ctrl.signal.aborted ? await this.fullError(j, e) : e;
+      }
       if (!j.zip) markFromInternet(j.filepath, j.url, j.streams?.[0]?.headers?.Referer); // extract marks each file
       j.status = "done";
       delete j.onSchedule;
@@ -1663,6 +1670,25 @@ class Manager extends EventEmitter {
       j.cancelling = false;
       j.phase = "";
     }
+  }
+
+  spaceNeeds(j, estimates) {
+    const partsDir = (j.mode === "ytdlp" && j.tempDir) || path.join(this.dataDir, "parts");
+    return space.spaceNeeds(j, { partsDir, targetDir: this.dirFor(j).abs, estimates });
+  }
+
+  // Refuses a download that can't fit. Files that download at the same time need no count of their own:
+  // each one's part file takes its full size when it starts, so the free space already leaves it out.
+  async checkSpace(j) {
+    const short = await space.findShort(await this.spaceNeeds(j, false), this.freeBytes);
+    if (short) throw new Error(space.shortMessage(short));
+  }
+
+  // The error for a drive that filled up on the way.
+  async fullError(j, cause) {
+    const needs = await this.spaceNeeds(j, true);
+    const short = await space.findShort(needs, this.freeBytes);
+    return new Error(short ? space.shortMessage(short) : space.fullMessage(needs), { cause });
   }
 
   async refreshUrls(j, route) {
@@ -1715,6 +1741,7 @@ class Manager extends EventEmitter {
     await this.planClip(j, rt);
     rt.limiter = new Limiter(j.limit || 0);
     const routes = this.settings.get().allNetworks ? await detectRoutes() : null;
+    await this.checkSpace(j);
     if (rt.ctrl.signal.aborted) throw new AbortError();
     const refreshRoute = j.kind === "file" ? undefined : (route) => this.refreshUrls(j, route);
     for (const st of j.streams) {
@@ -1798,7 +1825,7 @@ class Manager extends EventEmitter {
         j.filepath = out;
       } catch (e) {
         removeQuietly(out);
-        if (j.kind !== "video" || rt.ctrl.signal.aborted) throw e;
+        if (j.kind !== "video" || rt.ctrl.signal.aborted || space.isFull(e)) throw e;
         // Some codec pairs do not fit in MP4. MKV holds anything.
         const mkv = uniquePath(out.replace(/\.mp4$/, ".mkv"));
         try {
@@ -1894,7 +1921,7 @@ class Manager extends EventEmitter {
         rt.proc = null;
         if (rt.ctrl.signal.aborted) reject(new AbortError());
         else if (code === 0) resolve();
-        else reject(new Error(err.trim().split(/\r?\n/).pop() || `ffmpeg failed (${code})`));
+        else reject(space.toolError(err.trim().split(/\r?\n/).pop() || `ffmpeg failed (${code})`, err));
       });
     });
   }
@@ -1988,7 +2015,7 @@ class Manager extends EventEmitter {
           rt.respawn = false;
           this.runYtdlp(j, rt).then(resolve, reject);
         } else if (code === 0) resolve();
-        else reject(new Error(tail.filter((t) => t.startsWith("ERROR")).pop() || tail.pop() || "yt-dlp failed"));
+        else reject(space.toolError(tail.filter((t) => t.startsWith("ERROR")).pop() || tail.at(-1) || "yt-dlp failed", tail.join("\n")));
       });
       rt.ctrl.signal.addEventListener("abort", () => killTree(proc), { once: true });
     });
