@@ -1566,6 +1566,7 @@ function renderActions(r, d) {
     a.push(actionButton("Open file", "play", () => call(downy.openFile, id)));
     a.push(actionButton("Show in folder", "folder", () => call(downy.reveal, id)));
     if (d.url) a.push(copyLink(d.url));
+    a.push(actionButton("Verify checksum", "shieldCheck", () => openCheckDialog(id)));
     a.push(actionButton("Remove from list", "trash", () => call(downy.remove, id), "danger"));
   } else if (d.status === "scheduled") {
     a.push(textButton("Start now", "play", () => call(downy.resume, id)));
@@ -2259,6 +2260,48 @@ function openLimitDialog(id) {
   speedIn.select();
 }
 
+// The dialog that compares a finished file with a SHA-256. `run` changes when a check starts,
+// and when the dialog closes, so a late answer to an old check is dropped.
+const checking = { id: null, run: 0 };
+
+function openCheckDialog(id) {
+  const d = state.byId.get(id) || state.downloads.find((x) => x.id === id);
+  if (!d) return;
+  checking.id = id;
+  $("checkFile").textContent = $("checkFile").title = d.filename || d.title;
+  $("checkForm").elements.checksum.value = "";
+  showCheck("");
+  $("checkDialog").showModal();
+  $("checkForm").elements.checksum.focus();
+}
+
+// Shows one line about the check, and the two values under it when they differ.
+function showCheck(kind, ic, text, values = []) {
+  const box = $("checkResult");
+  box.dataset.kind = kind;
+  $("checkGo").disabled = kind === "busy";
+  $("checkForm").elements.checksum.readOnly = kind === "busy";
+  if (!kind) return box.replaceChildren();
+  const line = el("p", "check-line");
+  line.innerHTML = icon(ic);
+  line.append(el("span", "", text));
+  const list = el("dl", "check-values");
+  for (const [name, value] of values) list.append(el("dt", "", name), el("dd", "", value));
+  box.replaceChildren(line, ...(values.length ? [list] : []));
+}
+
+async function runCheck() {
+  const input = $("checkForm").elements.checksum;
+  const run = ++checking.run;
+  showCheck("busy", "loader", "Reading the file. A large file can take a minute.");
+  const res = await downy.verifyChecksum(checking.id, input.value);
+  if (run !== checking.run) return;
+  if (!res.ok) showCheck("bad", "alert", res.error);
+  else if (res.data.match) showCheck("ok", "check", "The file matches this checksum.");
+  else showCheck("bad", "alert", "The file does not match this checksum.", [["Expected", res.data.expected], ["This file", res.data.actual]]);
+  input.focus(); // the Verify button was disabled, which drops its focus
+}
+
 function renderSettings() {
   const s = state.settings;
   if (!s) return;
@@ -2710,6 +2753,22 @@ function wire() {
       limitDialog.close();
     } catch {}
   });
+
+  const checkDialog = $("checkDialog");
+  $("checkForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    runCheck();
+  });
+  $("checkForm").elements.checksum.addEventListener("input", () => showCheck(""));
+  $("checkClose").onclick = () => checkDialog.close();
+  checkDialog.addEventListener("click", (e) => {
+    if (e.target === checkDialog) checkDialog.close();
+  });
+  checkDialog.addEventListener("close", () => {
+    checking.run++;
+    downy.cancelChecksum();
+  });
+
   const chooseFolder = async () => {
     state.settings = await call(downy.chooseFolder);
     renderSettings();

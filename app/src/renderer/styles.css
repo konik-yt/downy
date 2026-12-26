@@ -482,7 +482,7 @@ body:has(.main:not([data-view="idle"])) .sky::after { opacity: 1; }
 }
 .mini[data-status="error"], .mini[data-status="cancelled"] { grid-template-columns: auto minmax(0, 1fr) fit-content(320px) auto; }
 .mini[data-status="queued"] { grid-template-columns: auto minmax(0, 1fr) fit-content(280px) 64px 124px; }
-.mini[data-status="done"] { grid-template-columns: auto minmax(0, 1fr) fit-content(280px) 64px 126px; }
+.mini[data-status="done"] { grid-template-columns: auto minmax(0, 1fr) fit-content(280px) 64px 158px; }
 .mini[data-status="scheduled"] { grid-template-columns: auto minmax(0, 1fr) fit-content(280px) 64px 136px; }
 .mini[data-status="scheduled"] .actions { gap: 4px; }
 .mini[data-status="error"] .mini-size, .mini[data-status="cancelled"] .mini-size { display: none; }
@@ -751,6 +751,26 @@ body:has(.main:not([data-view="idle"])) .sky::after { opacity: 1; }
 .limit-dialog .rate-input { flex: 1; min-width: 0; width: auto; height: 34px; text-align: left; }
 .limit-dialog .rate-unit { height: 34px; }
 .limit-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
+
+/* The checksum dialog is the limit dialog, wide enough for 64 characters on one line. */
+.check-dialog { width: min(540px, calc(100vw - 32px)); }
+.check-file { margin: 4px 0 0; color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.check-field { display: grid; gap: 6px; color: var(--text-soft); font-size: 13px; }
+.check-input {
+  width: 100%; height: 34px; padding: 0 10px; border-radius: 11px; border: 1px solid var(--line);
+  background: var(--inset-glass); color: var(--text); font: 12px ui-monospace, "Cascadia Mono", Consolas, monospace; user-select: text;
+}
+.check-result:empty { display: none; }
+.check-line { display: flex; align-items: flex-start; gap: 8px; margin: 0; color: var(--text-soft); font-size: 13.5px; line-height: 1.4; }
+.check-line .ic { width: 16px; height: 16px; flex: none; margin-top: 1px; }
+.check-result[data-kind="busy"] .ic { color: var(--accent-hi); animation: spin 1s linear infinite; }
+.check-result[data-kind="ok"] .check-line { color: var(--mint); }
+.check-result[data-kind="bad"] .check-line { color: var(--rose-hi); }
+.check-values { display: grid; gap: 2px; margin: 12px 0 0; }
+.check-values dt { color: var(--muted); font-size: 12.5px; }
+.check-values dd { margin: 0 0 8px; color: var(--text); font: 12px ui-monospace, "Cascadia Mono", Consolas, monospace; word-break: break-all; user-select: text; }
+.check-values dd:last-child { margin-bottom: 0; }
+
 .set-input {
   height: 32px; padding: 0 10px; border-radius: 9px; border: 1px solid var(--line);
   background: var(--inset-glass); color: var(--text-soft); font-size: 13px; font-variant-numeric: tabular-nums;
@@ -842,7 +862,7 @@ body:has(.main:not([data-view="idle"])) .sky::after { opacity: 1; }
   .status-big { font-size: 38px; }
   .mini { grid-template-columns: auto minmax(0, 1fr) fit-content(200px) 64px 96px; }
   .mini[data-status="queued"] { grid-template-columns: auto minmax(0, 1fr) fit-content(200px) 64px 124px; }
-  .mini[data-status="done"] { grid-template-columns: auto minmax(0, 1fr) fit-content(200px) 64px 126px; }
+  .mini[data-status="done"] { grid-template-columns: auto minmax(0, 1fr) fit-content(200px) 64px 158px; }
   .mini[data-status="scheduled"] { grid-template-columns: auto minmax(0, 1fr) fit-content(200px) 64px 136px; }
   .part { grid-template-columns: 56px minmax(0, 1fr) minmax(0, 150px) 64px; }
 }

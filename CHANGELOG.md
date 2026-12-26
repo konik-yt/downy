@@ -2,6 +2,12 @@
 
 What changed for people who use Downy. The Release workflow copies the section for the version it builds into the GitHub release.
 
+## Unreleased
+
+### Added
+
+- Finished downloads have a Verify checksum button. Paste the SHA-256 from the download page and Downy says whether the file matches.
+
 ## 3.5.3
 
 ### Added
