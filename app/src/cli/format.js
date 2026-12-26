@@ -166,9 +166,9 @@ Global options:
 JSON output behavior:
   --json forces JSON. When stdout is not a TTY (piped/captured by an agent),
   stdout automatically emits a single JSON value. Pass --no-json to force plain
-  text. --help always prints plain text (even with --json). Errors are always
-  written to stderr (as JSON when in JSON mode) and nothing is written to
-  stdout on failure. Never prompts or reads stdin.
+  text. --help and completion always print plain text (even with --json).
+  Errors are always written to stderr (as JSON when in JSON mode) and nothing
+  is written to stdout on failure. Never prompts or reads stdin.
 
 Rate format (--limit on add):
   0                  No per-download limit (global speed limit still applies)
