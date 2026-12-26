@@ -63,6 +63,31 @@ You have two options:
 
 Note: PowerShell consumes `--` before `downy.ps1` sees it; use `downy.cmd` if you need to pass `--`.
 
+### Tab completion in PowerShell
+
+`downy completion powershell` prints a script that completes command names and the options of each command when you press Tab. It works in Windows PowerShell 5.1 and PowerShell 7, for `downy`, `downy.cmd` and `downy.ps1`.
+
+1. Open your profile. The first line creates it if it does not exist yet:
+
+   ```powershell
+   if (-not (Test-Path $PROFILE)) { New-Item -ItemType File -Force $PROFILE }
+   notepad $PROFILE
+   ```
+
+2. Add this line and save:
+
+   ```powershell
+   downy completion powershell | Out-String | Invoke-Expression
+   ```
+
+3. Open a new terminal, type `downy` and a space, and press Tab.
+
+Windows PowerShell and PowerShell 7 have separate profiles, so do this in each one you use. A profile is a script, so PowerShell's `Restricted` execution policy blocks it. The `Set-ExecutionPolicy` line above allows it.
+
+The profile line runs the CLI once per new terminal, so the names always match the installed version. Pressing Tab does not run the CLI, start Downy or call its API, and download ids are not completed.
+
+Windows PowerShell 5.1 does not ask for completions when the word is only `-` or `--`. Press Tab after a space to see every option (`downy add` and a space), or type the first letter (`downy add --l`).
+
 ### Running from source
 
 Invoke it directly with Node:
@@ -178,6 +203,7 @@ downy cancel <id>
 downy remove <id>
 downy clear [--status done|failed]
 downy wait <id> [--timeout <sec>]
+downy completion powershell
 ```
 
 - `add <url>`: queue a direct `http://` or `https://` file link. Web pages (including YouTube video pages) are rejected with exit code `5`. With `--wait`, blocks until the download reaches `done`, `error`, or `cancelled` (or `--timeout` seconds elapse). Without `--timeout`, waiting blocks indefinitely if a download is paused or scheduled — pass `--timeout` in automated agents.
@@ -189,6 +215,7 @@ downy wait <id> [--timeout <sec>]
 - `remove <id>`: take a download off the list. Finished files stay on disk, but an unfinished download loses its partial data. A running download is refused with exit code `1`: cancel it first.
 - `clear [--status done|failed]`: clear finished and failed downloads off the list, and print how many were cleared. `--status done` clears only finished downloads, `--status failed` clears only error and cancelled ones. Finished files stay on disk.
 - `wait <id>`: block until a download reaches `done`, `error`, or `cancelled` (or `--timeout` seconds elapse). Without `--timeout`, waiting blocks indefinitely if a download is paused or scheduled — pass `--timeout` in automated agents.
+- `completion powershell`: print the [tab completion script](#tab-completion-in-powershell) for PowerShell. It is always plain text, even with `--json`, and it does not start Downy or call its API.
 
 Download states are: `queued`, `scheduled`, `downloading`, `merging`, `converting`, `paused`, `done`, `error`, `cancelled`.
 

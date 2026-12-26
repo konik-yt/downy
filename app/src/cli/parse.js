@@ -10,6 +10,9 @@ const MAX_PORT = 65535;
 const MIN_LIST_LIMIT = 0;
 const MAX_LIST_LIMIT = 1000;
 
+// The shells `downy completion` can print a script for.
+const SHELLS = ["powershell"];
+
 const RATE_MULTIPLIERS = Object.freeze({
   "": 1,
   b: 1,
@@ -230,6 +233,7 @@ function splitFlag(token) {
 
 // Every option the parser accepts. `names` lists its spellings and `key` is where the result goes.
 // An option with `parse` takes a value, and one with `value` is a plain flag.
+// `downy completion` prints its names from this table and from COMMANDS.
 const GLOBAL_OPTIONS = [
   { names: ["--json"], key: "json", value: true },
   { names: ["--no-json"], key: "json", value: false },
@@ -246,6 +250,7 @@ const TIMEOUT_OPTION = {
   parse: (raw) => parsePositiveSeconds(raw, "--timeout"),
 };
 
+// `args` lists the words a command takes as its argument, when they are known.
 const COMMANDS = new Map([
   ["add", {
     options: [
@@ -272,8 +277,11 @@ const COMMANDS = new Map([
     options: [{ names: ["--status", "-s"], key: "status", parse: validateClearStatus }],
   }],
   ["wait", { options: [TIMEOUT_OPTION] }],
+  ["completion", { options: [], args: SHELLS }],
   ["help", { options: [] }],
 ]);
+// `help` takes any command name.
+COMMANDS.get("help").args = [...COMMANDS.keys()];
 
 function findOption(options, name) {
   return options.find((option) => option.names.includes(name));
@@ -506,6 +514,27 @@ function parseArgs(argv = [], { cwd = process.cwd() } = {}) {
       options: {
         id: validateId(positionals[0]),
         timeoutMs: rawOptions.timeoutMs ?? null,
+      },
+    };
+  }
+
+  if (command === "completion") {
+    if (positionals.length === 0) {
+      throw usageError(`completion requires a shell: ${SHELLS.join(", ")}.`);
+    }
+    if (positionals.length > 1) {
+      throw usageError(`Unexpected argument: ${positionals[1]}`);
+    }
+    if (!SHELLS.includes(positionals[0])) {
+      throw usageError(`Unknown shell "${positionals[0]}". Expected: ${SHELLS.join(", ")}.`);
+    }
+    return {
+      help: false,
+      version: false,
+      command,
+      global,
+      options: {
+        shell: positionals[0],
       },
     };
   }
