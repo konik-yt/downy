@@ -24,7 +24,7 @@ const MB = 1024 * 1024;
 
 // Two folders that look like two drives, by the id fs.stat gives for them.
 function drives(t) {
-  const root = tempDir(t);
+  const root = fs.realpathSync(tempDir(t)); // the drives come back with links followed
   const partsDir = path.join(root, "parts");
   const other = path.join(root, "other");
   fs.mkdirSync(partsDir);
