@@ -19,6 +19,7 @@ const subtitles = require("./subtitles");
 const { fromApp, lockDown } = require("./guard");
 const { testVar } = require("./dev");
 const { ListDelta } = require("./delta");
+const { ChecksumCheck } = require("./checksum");
 
 const ASSETS = path.join(__dirname, "..", "renderer", "assets");
 
@@ -36,6 +37,7 @@ if (!app.requestSingleInstanceLock()) {
   } catch {}
   let win = null;
   const listDelta = new ListDelta();
+  const checksum = new ChecksumCheck((id) => manager.get(id));
   let countdownWin = null;
   let tray = null;
   let quitting = false;
@@ -97,7 +99,10 @@ if (!app.requestSingleInstanceLock()) {
         win.hide();
       }
     });
-    win.on("closed", () => (win = null));
+    win.on("closed", () => {
+      win = null;
+      checksum.cancel(); // a confirm window can keep Downy running, with nobody left to read the answer
+    });
     const sendState = () => win?.webContents.send("window", { maximized: win.isMaximized() });
     win.on("maximize", sendState);
     win.on("unmaximize", sendState);
@@ -438,6 +443,8 @@ if (!app.requestSingleInstanceLock()) {
     if (typeof text !== "string" || !text.trim()) throw new Error("No link to copy");
     clipboard.writeText(text);
   });
+  handle("checksum:verify", (id, value) => checksum.verify(String(id), value));
+  handle("checksum:cancel", () => checksum.cancel());
   handle("extension:show-folder", () => {
     extension.sync(); // put the files back if someone deleted them
     shell.openPath(extension.dir);
