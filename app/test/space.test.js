@@ -76,7 +76,7 @@ test("the message names the drive and two different numbers", { skip: process.pl
   const GB = 1024 * MB;
   const short = { dir: "D:\\Downy", bytes: Math.round(4.2 * GB), free: Math.round(1.1 * GB), unfinished: false };
   assert.equal(shortMessage(short), "Not enough space on drive D. This file needs 4.2 GB and 1.1 GB is free.");
-  assert.equal(shortMessage({ ...short, dir: "c:\\x", unfinished: true }), "Not enough space on drive C, where Downy keeps unfinished files. This file needs 4.2 GB and 1.1 GB is free.");
+  assert.equal(shortMessage({ ...short, dir: "c:\\x", unfinished: true }), "Not enough space on drive C. This file needs 4.2 GB and 1.1 GB is free. Downy keeps unfinished files there.");
   assert.equal(fullMessage([{ dir: "C:\\x" }, { dir: "D:\\y" }]), "Not enough space on drive C or drive D. Free some space, then try again.");
   assert.equal(shortMessage({ ...short, dir: "\\\\nas\\media\\x" }), "Not enough space on \\\\nas\\media. This file needs 4.2 GB and 1.1 GB is free.");
   assert.deepEqual(sizes(4 * GB + 5 * MB, 4 * GB), ["4101.0 MB", "4096.0 MB"]);

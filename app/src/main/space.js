@@ -133,8 +133,8 @@ async function findShort(needs, free = freeBytes) {
 
 function shortMessage({ dir, bytes, unfinished, free }) {
   const [need, left] = sizes(bytes, free);
-  const where = unfinished ? `${driveName(dir)}, where Downy keeps unfinished files` : driveName(dir);
-  return `Not enough space on ${where}. This file needs ${need} and ${left} is free.`;
+  const why = unfinished ? " Downy keeps unfinished files there." : ""; // it isn't the drive of the download folder
+  return `Not enough space on ${driveName(dir)}. This file needs ${need} and ${left} is free.${why}`;
 }
 
 // For a drive that filled up although the numbers don't show it, because room came back since or can't be read.
