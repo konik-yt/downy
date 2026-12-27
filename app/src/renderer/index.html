@@ -61,6 +61,14 @@
         <span class="view-meta" id="viewMeta"></span>
         <span class="view-acts" id="viewActs"></span>
       </div>
+      <label class="finished-sort" id="finishedSortWrap" hidden>
+        Sort by
+        <select id="finishedSort">
+          <option value="newest">Newest</option>
+          <option value="name">Name</option>
+          <option value="largest">Largest</option>
+        </select>
+      </label>
       <div class="search" id="searchBox">
         <input id="search" type="search" placeholder="Search finished files" aria-label="Search finished files" spellcheck="false" autocomplete="off">
         <button type="button" id="searchClear" aria-label="Clear search" data-icon="x" hidden></button>
@@ -464,6 +472,7 @@
 <script src="names.js"></script>
 <script src="dupes.js"></script>
 <script src="search.js"></script>
+<script src="sort.js"></script>
 <script src="filetree.js"></script>
 <script src="trimmer.js"></script>
 <script src="playlist.js"></script>

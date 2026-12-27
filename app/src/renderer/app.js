@@ -10,6 +10,7 @@ const state = {
   steps: 2, // steps on the first-run welcome screen: 3 when tools need installing
   toolsMode: "first", // "first" run, "missing" at a later start, or "settings"
   tab: "downloads", // "downloads", "done" or "failed"
+  finishedSort: "newest", // order of files in the Finished tab
   folder: null, // a folder picked on the Finished tab, such as "YouTube/1080p"
   query: "", // search text on the Finished and Failed tabs
   terms: [], // parsed terms of state.query
@@ -28,7 +29,7 @@ const state = {
   scheduleMode: false, // composer toggle: add next downloads to the schedule
   byId: new Map(), // the rows of state.downloads by id, which updates from main patch
   shownRows: 0, // rows the Finished list puts on the page before more scroll into view
-  listKey: "", // the view, folder and search the list showed last, to start shownRows over on a change
+  listKey: "", // the view, folder, search and order the list showed last, to start shownRows over on a change
 };
 
 const LIVE = new Set(["downloading", "merging", "converting"]);
@@ -321,7 +322,6 @@ const FMT_DAY_OTHER_YEAR = new Intl.DateTimeFormat([], { weekday: "long", day: "
 const FMT_SHORT_THIS_YEAR = new Intl.DateTimeFormat([], { day: "numeric", month: "short" });
 const FMT_SHORT_OTHER_YEAR = new Intl.DateTimeFormat([], { day: "numeric", month: "short", year: "numeric" });
 const byOrder = (a, b) => (a.order ?? a.created) - (b.order ?? b.created) || a.created - b.created;
-const newest = (a, b) => (b.finished || b.created) - (a.finished || a.created);
 // Running and paused files get a row with the segment bar. Waiting, finished and failed ones a 46px row.
 // Files in a batch are short lines inside their batch.
 const isFull = (d) => LIVE.has(d.status) || d.status === "paused";
@@ -372,7 +372,7 @@ const runFailed = (snap) => {
     const d = src[i];
     if (d.status === "error" && !d.batch && state.run.ids.has(d.id)) out.push(d);
   }
-  return out.sort(newest);
+  return out.sort(newestFirst);
 };
 
 // Partition state.downloads once per render instead of scanning the full list for every widget.
@@ -432,7 +432,10 @@ function groups(view, snap) {
       const d = src[i];
       if ((!state.folder || inFolder(d, state.folder)) && (!match || found(d))) items.push(d);
     }
-    items.sort(newest);
+    items.sort(finishedOrder(state.finishedSort));
+    if (state.finishedSort !== "newest") {
+      return items.length ? [{ id: "finished-sorted", key: "finished-sorted", label: "Finished", plain: true, paged: true, items }] : [];
+    }
     // Items are sorted newest first, so consecutive rows share a local calendar day.
     const out = [];
     let curStart = 0;
@@ -456,7 +459,7 @@ function groups(view, snap) {
   }
   if (view === "failed") {
     const src = snap ? snap.failed : state.downloads.filter((d) => FAILED.has(d.status));
-    const items = (searching() ? src.filter(found) : [...src]).sort(newest);
+    const items = (searching() ? src.filter(found) : [...src]).sort(newestFirst);
     return items.length ? [{ id: "failed", key: "failed", label: "Failed", plain: true, items }] : [];
   }
   const shown = state.batchList.filter(batchShown);
@@ -479,7 +482,7 @@ function groups(view, snap) {
   // A file shows once: files of a batch still on screen stay in the batch.
   const inShown = new Set(shown.map((b) => b.id));
   const todaySrc = snap ? snap.todayDone : state.downloads.filter((d) => d.status === "done" && isToday(d.finished));
-  const today = todaySrc.filter((d) => !inShown.has(d.batch)).sort(newest);
+  const today = todaySrc.filter((d) => !inShown.has(d.batch)).sort(newestFirst);
   return [
     ...shown.map(batchGroup),
     { id: "run-failed", key: "run-failed", label: "Didn't finish", items: runFailed(snap) },
@@ -902,6 +905,8 @@ function renderViewHead(view, snap) {
   }
   const input = $("search");
   if (document.activeElement !== input && input.value !== state.query) input.value = state.query;
+  $("finishedSortWrap").hidden = view !== "done";
+  $("finishedSort").value = state.finishedSort;
   input.placeholder = view === "done" ? "Search finished files" : "Search failed files";
   input.setAttribute("aria-label", input.placeholder);
   $("searchClear").hidden = !state.query;
@@ -1103,7 +1108,7 @@ function render() {
   const seenRows = new Set();
   const seenSecs = new Set();
   let prevSec = null;
-  const listKey = JSON.stringify([view, state.folder, state.query]);
+  const listKey = JSON.stringify([view, state.folder, state.query, state.finishedSort]);
   if (state.listKey !== listKey) {
     state.listKey = listKey;
     state.shownRows = LIST_STEP;
@@ -1132,9 +1137,11 @@ function render() {
     if (g.batch) updateBatchRow(s.batch, g.batch, est);
 
     const items = g.items;
-    const long = items.length > CAP_OVER;
+    // A paged section is the whole list, so it grows as the user scrolls instead of hiding rows behind a button.
+    const long = items.length > CAP_OVER && !g.paged;
     const capped = long && !prefs.expanded.has(g.id);
-    const shown = capped ? items.slice(0, CAP_SHOW) : items;
+    const shown = capped ? items.slice(0, CAP_SHOW) : g.paged ? items.slice(0, budget) : items;
+    if (g.paged && shown.length < items.length) cut = true;
     // While a row is being dragged, its section keeps the order the user is making.
     placeRows(s.rows, shown, g, est, seenRows, drag && drag.container === s.rows);
     budget -= shown.length;
@@ -2212,7 +2219,14 @@ function reveal(id) {
   if (state.tab !== tabOf(d) || state.folder) openTab(tabOf(d));
   if (searching() && !found(d)) clearSearch();
   const g = groups(viewOf()).find((x) => x.items.some((y) => y.id === id));
-  if (g && g.items.findIndex((y) => y.id === id) >= CAP_SHOW && g.items.length > CAP_OVER && !prefs.expanded.has(g.id)) {
+  if (!g) return;
+  const at = g.items.findIndex((y) => y.id === id);
+  if (g.paged) {
+    if (at >= state.shownRows) {
+      state.shownRows = at + 1;
+      render();
+    }
+  } else if (at >= CAP_SHOW && g.items.length > CAP_OVER && !prefs.expanded.has(g.id)) {
     prefs.expanded.add(g.id);
     savePrefs();
     render();
@@ -2662,6 +2676,10 @@ function wire() {
     render();
   });
   $("searchClear").onclick = () => clearSearch(true);
+  $("finishedSort").addEventListener("change", (e) => {
+    state.finishedSort = e.target.value;
+    render();
+  });
   document.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "f") {
       if (document.querySelector("dialog[open]")) return;

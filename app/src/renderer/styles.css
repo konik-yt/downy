@@ -179,6 +179,13 @@ body:has(.main:not([data-view="idle"])) .sky::after { opacity: 1; }
 .view-title { font-size: 28px; font-weight: 600; letter-spacing: -.02em; }
 .view-meta { color: var(--muted); font-size: 13.5px; font-variant-numeric: tabular-nums; }
 .view-acts { margin-left: auto; display: flex; gap: 6px; align-self: center; text-shadow: none; }
+.finished-sort { display: inline-flex; align-items: center; gap: 8px; margin-top: 12px; color: var(--muted); font-size: 13px; }
+.finished-sort select {
+  height: 28px; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--inset-glass);
+  color: var(--text-soft); text-shadow: none; cursor: pointer;
+}
+.finished-sort select:hover { border-color: var(--line-accent); color: var(--text); background: var(--surface-raised); }
+.finished-sort select option { background: var(--surface); color: var(--text); }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; text-shadow: none; }
 .chip {
   display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 11px; border-radius: 8px;
