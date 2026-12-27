@@ -129,7 +129,7 @@
             <label class="field">
               <span class="field-text">
                 <span class="field-label">Sort YouTube files by format</span>
-                <span class="field-help">A folder per format, such as MP3 or 1080p. Other files go into Downloads.</span>
+                <span class="field-help">A folder per format, such as MP3 or 1080p. Other files go into Downloads, or where a folder rule sends them.</span>
               </span>
               <input type="checkbox" class="switch" name="organize">
             </label>
@@ -141,6 +141,10 @@
               <input type="checkbox" class="switch" name="subtitleFiles">
             </label>
           </div>
+          <h4 class="set-sub">Folder rules</h4>
+          <p class="set-page-help rules-help">Save files in a folder of their own by type or website. The first rule that fits wins. Videos from YouTube and other video sites don't use these.</p>
+          <div class="card" id="rulesCard" hidden></div>
+          <button type="button" class="btn" id="ruleAdd">Add rule</button>
         </section>
 
         <section class="set-page" data-page="speed" aria-labelledby="pSpeed" hidden>
@@ -456,6 +460,41 @@
   </form>
 </dialog>
 
+<dialog class="limit-dialog check-dialog" id="ruleDialog" aria-labelledby="ruleTitle">
+  <form method="dialog" class="limit-form" id="ruleForm" novalidate>
+    <h2 class="limit-title" id="ruleTitle">Add folder rule</h2>
+    <label class="check-field">
+      <span>Which files</span>
+      <select class="set-input" name="ruleFor">
+        <option value="archive">Archives</option>
+        <option value="program">Programs</option>
+        <option value="document">Documents</option>
+        <option value="video">Video files</option>
+        <option value="audio">Audio files</option>
+        <option value="image">Images</option>
+        <option value="ext">Files with these extensions</option>
+        <option value="site">Files from a website</option>
+      </select>
+    </label>
+    <label class="check-field" id="ruleValueRow" hidden>
+      <span id="ruleValueLabel"></span>
+      <input type="text" class="check-input" name="ruleValue" autocomplete="off" spellcheck="false" aria-describedby="ruleError">
+    </label>
+    <div class="check-field">
+      <span>Save to</span>
+      <div class="rule-dir">
+        <span class="field-help path" id="ruleDir"></span>
+        <button type="button" class="btn" id="ruleDirBtn">Choose folder</button>
+      </div>
+    </div>
+    <p class="rule-error" id="ruleError" role="alert" hidden></p>
+    <div class="limit-actions">
+      <button type="button" class="btn ghost" id="ruleCancel">Cancel</button>
+      <button type="submit" class="btn primary" id="ruleSave">Save rule</button>
+    </div>
+  </form>
+</dialog>
+
 <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 
 <script src="icons.js"></script>
@@ -469,6 +508,7 @@
 <script src="playlist.js"></script>
 <script src="grab.js"></script>
 <script src="paste.js"></script>
+<script src="rules.js"></script>
 <script src="delta.js"></script>
 <script src="app.js"></script>
 </body>
