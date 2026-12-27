@@ -206,7 +206,7 @@ downy wait <id> [--timeout <sec>]
 downy completion powershell
 ```
 
-- `add <url>`: queue a direct `http://` or `https://` file link. Web pages (including YouTube video pages) are rejected with exit code `5`. With `--wait`, blocks until the download reaches `done`, `error`, or `cancelled` (or `--timeout` seconds elapse). Without `--timeout`, waiting blocks indefinitely if a download is paused or scheduled — pass `--timeout` in automated agents.
+- `add <url>`: queue a direct `http://` or `https://` file link. Web pages (including YouTube video pages) are rejected with exit code `5`. Without `--dir`, the file goes into `Downloads` or where a folder rule in Settings sends it, so read `path` in the output. With `--wait`, blocks until the download reaches `done`, `error`, or `cancelled` (or `--timeout` seconds elapse). Without `--timeout`, waiting blocks indefinitely if a download is paused or scheduled — pass `--timeout` in automated agents.
 - `list`: list downloads. Filter by `--status <state[,state...]>` (comma-separated, spaces around commas allowed) or cap the count with `--limit N`.
 - `status <id>`: print the current state of one download.
 - `pause <id|--all>`: pause one download or every active download.

@@ -57,6 +57,7 @@ All connections across all downloads share one token bucket for the global speed
   Videos\             videos from every other site, sorted the same way
     720p\  1080p\  Best\ ...
   ```
+- Sends files to folders of your choice with folder rules. In Settings, Saving, add a rule for a file type (Archives, Programs, Documents, Video, Audio, Images), for extensions such as `pdf, epub`, or for a website, which covers its subdomains. A website rule matches the download link, the link before a redirect and the page the download was clicked on. The first rule that fits wins, and files without a rule go into Downloads. A folder picked in the confirm window or with `--dir` wins over the rules. If a rule's drive isn't connected, the file goes into Downloads. Videos that go through yt-dlp keep their own folders.
 - Searches the Finished and Failed lists by title, file name, site or folder. Press Ctrl+F to jump to the search and Esc to clear.
 - Lives in the system tray. Closing the window keeps downloads running. Quit from the tray icon.
 - Can start with Windows (Settings, Start with Windows).
@@ -72,6 +73,7 @@ All connections across all downloads share one token bucket for the global speed
   - `src/main/prompt.js` and `src/renderer/prompt.html` are the small window that asks before a download starts.
   - `src/main/installer.js` installs missing tools with winget.
   - `src/main/extension.js` copies the bundled extension into Downy's data folder and tracks whether Chrome has loaded it.
+  - `src/main/rules.js` checks folder rules and matches files to them.
   - `src/main/grab.js` sorts the links the link grabber sends into files by type.
 - `extension/` is the Chrome extension. The installer bundles it.
   - `overlay.js` is the button and the quality menu.

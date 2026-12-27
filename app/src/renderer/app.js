@@ -1797,10 +1797,15 @@ function defaultHint() {
     $("composerHint").classList.add("sch");
     return;
   }
+  const rules = !!state.settings?.folderRules?.length;
   setHint(state.settings?.organize === false
-    ? "YouTube files go into YouTube, other files into Downloads"
-    : "YouTube files are sorted by format, other files go into Downloads");
+    ? `YouTube files go into YouTube, other files ${rules ? "follow your folder rules" : "into Downloads"}`
+    : `YouTube files are sorted by format, other files ${rules ? "follow your folder rules" : "go into Downloads"}`);
 }
+
+// With folder rules, the folder is only known once the server has named the file.
+const fileHint = () => state.scheduleMode ? "Press Enter to add this file to the schedule"
+  : state.settings?.folderRules?.length ? "Press Enter to download this file" : "Press Enter to download this file into Downloads";
 
 // How many links pasted text holds, counted the way the main process splits them: a link inside
 // another one's query or path, like "?u=https://...", is not counted.
@@ -1900,7 +1905,7 @@ async function checkZip(url) {
   const res = await downy.checkFile(url);
   if (req !== zipRequest || $("url").value.trim() !== url) return;
   if (res.ok && res.data) openZip(url, res.data);
-  else if (res.ok) setHint(state.scheduleMode ? "Press Enter to add this file to the schedule" : "Press Enter to download this file into Downloads", false, "arrowDown");
+  else if (res.ok) setHint(fileHint(), false, "arrowDown");
   else setHint(res.error, true, "alert");
 }
 
@@ -2301,6 +2306,7 @@ function renderSettings() {
     return row;
   }));
   renderTools();
+  renderRules();
 }
 
 // ---------------------------------------------------------------- updates
@@ -2589,7 +2595,7 @@ function wire() {
     else if (isZipLink(text)) checkZip(text);
     else {
       $("url").focus();
-      setHint(state.scheduleMode ? "Press Enter to add this file to the schedule" : "Press Enter to download this file into Downloads", false, "arrowDown");
+      setHint(fileHint(), false, "arrowDown");
     }
   };
   // Text with several links opens the paste picker. One link works as before.
@@ -2733,6 +2739,8 @@ function wire() {
       limitDialog.close();
     } catch {}
   });
+
+  wireRules();
 
   const checkDialog = $("checkDialog");
   $("checkForm").addEventListener("submit", (e) => {

@@ -15,6 +15,9 @@ const TYPES = [
   ["image", "Images", "jpg jpeg png gif webp bmp tif tiff svg avif heic psd jxl"],
 ];
 const TYPE_OF = new Map(TYPES.flatMap(([id, , exts]) => exts.split(" ").map((x) => [x, id])));
+const TYPE_IDS = TYPES.map(([id]) => id);
+// The type a file name's extension belongs to, or "other".
+const typeOf = (name) => TYPE_OF.get(path.extname(name).slice(1).toLowerCase()) || "other";
 // Links to these are web pages, not files.
 const PAGES = new Set("html htm shtml xhtml php asp aspx jsp cgi pl cfm".split(" "));
 
@@ -188,4 +191,4 @@ async function eachLimited(items, limit, fn) {
   return out;
 }
 
-module.exports = { classify, parseGrab, extractUrls, parsePaste, eachLimited, MAX_LINKS };
+module.exports = { classify, parseGrab, extractUrls, parsePaste, eachLimited, typeOf, TYPE_IDS, MAX_LINKS };

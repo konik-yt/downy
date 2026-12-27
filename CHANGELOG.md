@@ -6,6 +6,7 @@ What changed for people who use Downy. The Release workflow copies the section f
 
 ### Added
 
+- Folder rules, in Settings, Saving. Send files to a folder of their own by type (such as Documents), by extension or by website, such as PDFs to `Documents` or everything from github.com to `Dev`. The confirm window shows the folder before the download starts, and you can still pick another one there.
 - Finished downloads can be sorted by newest, name or largest size.
 - `downy completion powershell` prints a script that completes `downy` commands and their options when you press Tab in PowerShell. [docs/agents.md](docs/agents.md#tab-completion-in-powershell) has the setup.
 - Finished downloads have a Verify checksum button. Paste the SHA-256 from the download page and Downy says whether the file matches.

@@ -435,6 +435,15 @@ if (!app.requestSingleInstanceLock()) {
     if (r.canceled || !r.filePaths[0]) return settings.get();
     return settings.set({ downloadDir: r.filePaths[0] });
   });
+  // The folder for a folder rule, or null when the user closes the dialog.
+  handle("rules:choose-folder", async (current) => {
+    const r = await dialog.showOpenDialog(win, {
+      title: "Choose where to save these files",
+      defaultPath: typeof current === "string" && current ? current : settings.get().downloadDir,
+      properties: ["openDirectory", "createDirectory"],
+    });
+    return r.canceled ? null : r.filePaths[0] || null;
+  });
   handle("tools:recheck", () => {
     tools.resetCache();
     return tools.status();
