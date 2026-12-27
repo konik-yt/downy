@@ -434,11 +434,16 @@ function showDir() {
     box.title = dir;
     return;
   }
-  // Several downloads go where Downy sorts them: files in Downloads, videos by format.
+  // Several downloads go where Downy sorts them: files in Downloads or by folder rules, videos by format.
   const videos = view.entries.some((e) => e.kind === "video");
   const filesDir = view.dir || (view.root ? `${view.root.replace(/[\\/]+$/, "")}\\Downloads` : "");
   if (view.entries.every((e) => e.kind === "video")) box.append("Saves to ", el("b", "", "YouTube"), ", in a folder per format");
-  else if (videos) box.append("Saves files to ", el("b", "", shortDir(filesDir) || "Downloads"), ", videos to ", el("b", "", "YouTube"));
+  else if (view.sortedDirs) {
+    box.append("Saves files by ", el("b", "", "your folder rules"));
+    if (videos) box.append(", videos to ", el("b", "", "YouTube"));
+    box.title = "";
+    return;
+  } else if (videos) box.append("Saves files to ", el("b", "", shortDir(filesDir) || "Downloads"), ", videos to ", el("b", "", "YouTube"));
   else box.append("Saves to ", el("b", "", shortDir(filesDir) || "Downloads"));
   box.title = filesDir;
 }

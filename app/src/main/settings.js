@@ -2,6 +2,7 @@ const fs = require("fs");
 const path = require("path");
 const os = require("os");
 const { EventEmitter } = require("events");
+const { parseRules, savedRules } = require("./rules");
 
 const DEFAULTS = {
   downloadDir: path.join(os.homedir(), "Downloads", "Downy"),
@@ -12,6 +13,7 @@ const DEFAULTS = {
   speedLimit: 5 * 1024 * 1024, // bytes per second, shown when the user turns the limit on
   limitUnit: "MB", // "KB" or "MB", the unit the user picked. Only for display; 1 KB is 1024 bytes
   organize: true, // put files in MP3, M4A, 720p, 1080p ... folders
+  folderRules: [], // folders for files by type, extension or website, see rules.js
   subtitleFiles: false, // save subtitles as .srt files beside the video instead of embedding them
   subtitleLangs: [], // languages picked for earlier videos, ticked again on the next one
   showOnStart: true, // bring the window up when the extension starts a download
@@ -42,6 +44,7 @@ class Settings extends EventEmitter {
       for (const k of Object.keys(saved || {})) if (typeof DEFAULTS[k] === "string" && !String(saved[k] ?? "").trim()) delete saved[k];
     } catch {}
     this.values = { ...DEFAULTS, ...saved };
+    this.values.folderRules = savedRules(this.values.folderRules);
     if (!THEMES.has(this.values.theme)) this.values.theme = DEFAULTS.theme;
   }
 
@@ -55,6 +58,8 @@ class Settings extends EventEmitter {
       if (!(k in DEFAULTS)) continue;
       if (k === "theme") {
         if (THEMES.has(v)) next.theme = v;
+      } else if (k === "folderRules") {
+        next.folderRules = parseRules(v); // throws what is wrong with a rule, and nothing is saved
       } else if (typeof DEFAULTS[k] === "boolean") next[k] = !!v;
       else if (typeof DEFAULTS[k] === "number") {
         const [lo, hi] = LIMITS[k];

@@ -17,6 +17,7 @@ const zip = require("./zip");
 const subtitles = require("./subtitles");
 const space = require("./space");
 const { eachLimited } = require("./grab");
+const { ruleDir } = require("./rules");
 
 const ACTIVE = new Set(["downloading", "merging", "converting"]);
 const FINISHED = new Set(["done", "error", "cancelled"]);
@@ -867,11 +868,19 @@ class Manager extends EventEmitter {
       cookies: got.cookies, // commit() moves this into this.cookies
     };
     if (incognito) job.incognito = true;
+    await this.applyRules(job, [url, fallbackUrl, got.info.finalUrl, referrer]);
     return job;
   }
 
+  // Gives a file the folder of the first folder rule that fits it. It is settled here, before the confirm
+  // window shows the folder, so changing a rule later doesn't move a file that is already on its way.
+  async applyRules(job, urls) {
+    const dir = await ruleDir(this.settings.get().folderRules, { name: job.filename, urls });
+    if (dir) job.customDir = dir;
+  }
+
   // Imports a download that only the browser could fetch (such as blob:, data:, POST or bot-gated files)
-  // once Chrome finishes saving it, moving it into Downy's Downloads folder.
+  // once Chrome finishes saving it, moving it into Downy's Downloads folder or the one a folder rule names.
   async importFile({ filepath, url = "", filename = "", mime = "", incognito = false }) {
     if (typeof filepath !== "string" || !filepath.trim() || !path.isAbsolute(filepath)) {
       throw new Error("That file path is not valid");
@@ -924,6 +933,7 @@ class Manager extends EventEmitter {
       status: "done", error: "", filepath: "", created: now, finished: now, resumable: false, mime: String(mime || ""),
     };
     if (incognito) job.incognito = true;
+    await this.applyRules(job, [url]);
     const destDir = this.targetDir(job);
     let realDestDir = destDir;
     try {
