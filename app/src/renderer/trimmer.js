@@ -60,7 +60,7 @@ window.trimmer = ({ duration, storyboard, onChange, screen = null }) => {
       img.referrerPolicy = "no-referrer";
       img.onload = () => {
         drawStrip();
-        if (screen?.dataset.t) drawFrame(screen, Number(screen.dataset.t));
+        if (scrubbed != null) drawFrame(screen || bubbleFrame, scrubbed);
       };
       img.src = url;
       sheets.set(url, img);
@@ -113,7 +113,6 @@ window.trimmer = ({ duration, storyboard, onChange, screen = null }) => {
   }
 
   function drawFrame(canvas, t) {
-    canvas.dataset.t = String(t);
     if (!sb) return;
     const ctx = fit(canvas);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -140,8 +139,10 @@ window.trimmer = ({ duration, storyboard, onChange, screen = null }) => {
     el.classList.toggle("cut", start > 0 || end < max);
   }
 
+  let scrubbed = null;
   // Shows the frame and the time at t while something moves, or hides them when t is null.
   function scrub(t, side) {
+    scrubbed = t;
     bubble.classList.toggle("on", t != null);
     screen?.classList.toggle("on", t != null);
     if (t == null) return;
