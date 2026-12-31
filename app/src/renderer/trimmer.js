@@ -15,19 +15,14 @@ window.trimmer = ({ duration, storyboard, onChange, screen = null }) => {
   const sb = storyboard;
   const sheets = new Map(); // url -> Image, loaded as frames are needed
 
-  const make = (tag, cls) => {
-    const e = document.createElement(tag);
-    if (cls) e.className = cls;
-    return e;
-  };
-  const el = make("div", "trim");
-  const track = make("div", "trim-track");
-  const strip = make("canvas", "trim-strip");
-  const shadeL = make("div", "trim-shade l");
-  const shadeR = make("div", "trim-shade r");
-  const sel = make("div", "trim-sel");
+  const root = el("div", "trim");
+  const track = el("div", "trim-track");
+  const strip = el("canvas", "trim-strip");
+  const shadeL = el("div", "trim-shade l");
+  const shadeR = el("div", "trim-shade r");
+  const sel = el("div", "trim-sel");
   const handles = ["start", "end"].map((side) => {
-    const h = make("div", `trim-handle ${side}`);
+    const h = el("div", `trim-handle ${side}`);
     h.tabIndex = 0;
     h.setAttribute("role", "slider");
     h.setAttribute("aria-label", side === "start" ? "Start of the part to download" : "End of the part to download");
@@ -36,21 +31,21 @@ window.trimmer = ({ duration, storyboard, onChange, screen = null }) => {
     h.dataset.side = side;
     return h;
   });
-  const bubble = make("div", "trim-bubble");
-  const bubbleFrame = make("canvas");
-  const bubbleTime = make("span");
+  const bubble = el("div", "trim-bubble");
+  const bubbleFrame = el("canvas");
+  const bubbleTime = el("span");
   bubble.append(bubbleFrame, bubbleTime);
   if (screen || !sb) bubbleFrame.hidden = true;
   sel.append(...handles);
   track.append(strip, shadeL, shadeR, sel, bubble);
-  const times = make("div", "trim-times");
+  const times = el("div", "trim-times");
   // The ends of the strip at the sides, and the part to keep in the middle.
-  const [tStart, tLength, tEnd] = ["span", "b", "span"].map((t) => make(t));
+  const [tStart, tLength, tEnd] = ["span", "b", "span"].map((t) => el(t));
   tStart.textContent = formatTime(0);
   tEnd.textContent = formatTime(max);
   tLength.setAttribute("aria-live", "polite");
   times.append(tStart, tLength, tEnd);
-  el.append(track, times);
+  root.append(track, times);
 
   // ------------------------------------------------------------ frames
 
@@ -136,7 +131,7 @@ window.trimmer = ({ duration, storyboard, onChange, screen = null }) => {
       h.setAttribute("aria-valuetext", formatTime(t));
     }
     tLength.textContent = start === 0 && end === max ? "Drag an end to trim" : `${formatTime(start)} to ${formatTime(end)}, ${timeInWords(end - start)}`;
-    el.classList.toggle("cut", start > 0 || end < max);
+    root.classList.toggle("cut", start > 0 || end < max);
   }
 
   let scrubbed = null;
@@ -179,10 +174,10 @@ window.trimmer = ({ duration, storyboard, onChange, screen = null }) => {
     }
     (handle || track).setPointerCapture(e.pointerId);
     (handle || handles[drag.side === "end" ? 1 : 0]).focus({ preventScroll: true });
-    el.classList.add("dragging");
+    root.classList.add("dragging");
     scrub(drag.side === "end" ? end : start);
   });
-  el.addEventListener("pointermove", (e) => {
+  root.addEventListener("pointermove", (e) => {
     if (!drag) return;
     const t = timeAt(e.clientX) - drag.grab;
     if (drag.side === "both") {
@@ -195,13 +190,13 @@ window.trimmer = ({ duration, storyboard, onChange, screen = null }) => {
   const release = () => {
     if (!drag) return;
     drag = null;
-    el.classList.remove("dragging");
+    root.classList.remove("dragging");
     scrub(null);
     onChange?.({ start, end });
   };
-  el.addEventListener("pointerup", release);
-  el.addEventListener("pointercancel", release);
-  el.addEventListener("lostpointercapture", release);
+  root.addEventListener("pointerup", release);
+  root.addEventListener("pointercancel", release);
+  root.addEventListener("lostpointercapture", release);
 
   for (const h of handles) {
     h.addEventListener("keydown", (e) => {
@@ -217,5 +212,5 @@ window.trimmer = ({ duration, storyboard, onChange, screen = null }) => {
   }
 
   paint();
-  return { el };
+  return { el: root };
 };

@@ -1,5 +1,3 @@
-const $ = (id) => document.getElementById(id);
-
 let countdown = null;
 let timer = null;
 

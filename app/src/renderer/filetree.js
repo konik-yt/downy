@@ -56,12 +56,6 @@ window.fileTree = (files, { size, onChange }) => {
     return out;
   };
 
-  const el = (tag, cls, text) => {
-    const e = document.createElement(tag);
-    if (cls) e.className = cls;
-    if (text != null) e.textContent = text;
-    return e;
-  };
   const wrap = el("div", "ft");
   const filter = el("input", "ft-filter");
   filter.type = "search";

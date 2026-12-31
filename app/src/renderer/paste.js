@@ -1,4 +1,4 @@
-/* global $, el, state, toast, setHint, defaultHint, closePicker, renderPicker, render, showBatch */
+/* global state, toast, setHint, defaultHint, closePicker, renderPicker, render, showBatch */
 // The paste picker: several links pasted, dropped or typed into the composer at once, with a check box on
 // each. YouTube videos share one quality, and every other link is taken as a file. It fills the composer's
 // #picker panel, like the playlist picker and the link grabber.

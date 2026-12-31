@@ -1,4 +1,4 @@
-/* global $, el, state, call, setHint, defaultHint, closePicker, renderPicker, render, showBatch */
+/* global state, call, setHint, defaultHint, closePicker, renderPicker, render, showBatch */
 // The playlist picker: the videos of a playlist or channel tab with a check box on each, and one quality
 // for the whole set. It fills the composer's #picker panel, like the single-video picker and the ZIP picker.
 (() => {

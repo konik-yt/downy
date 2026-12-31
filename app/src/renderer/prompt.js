@@ -1,8 +1,6 @@
 // The confirm window. With one download it shows the picture, the name, the format and
 // where it goes. With several, or after "Start a batch", it lists them: they can be
 // reordered, left out, and started one at a time or all together.
-const $ = (id) => document.getElementById(id);
-
 let view = null;
 let optionId = null; // the format of a single video
 let dir = "";
@@ -23,23 +21,7 @@ let subsFor = null; // request id whose subtitle checkboxes are shown
 let subsPick = new Set(); // ticked subtitle track ids for a single video
 let shownId = null; // request id the single form was last filled for
 
-function size(n) {
-  if (!n) return "";
-  const u = ["B", "KB", "MB", "GB"];
-  let i = 0;
-  while (n >= 1024 && i < 3) {
-    n /= 1024;
-    i++;
-  }
-  return (i < 2 ? n.toFixed(0) : n.toFixed(1)) + " " + u[i];
-}
-
-function el(tag, cls, text) {
-  const e = document.createElement(tag);
-  if (cls) e.className = cls;
-  if (text != null) e.textContent = text;
-  return e;
-}
+const size = (n) => (n ? formatSize(n) : "");
 
 // Keeps the start and the end of a long name, where files in a batch differ: "Detroit_Become…part01.rar".
 function middle(text) {

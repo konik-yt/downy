@@ -1,4 +1,4 @@
-/* global $, el, state, toast, setHint, defaultHint, closePicker, renderPicker, render, showBatch */
+/* global state, toast, setHint, defaultHint, closePicker, renderPicker, render, showBatch */
 // The link grabber's picker: the links to files on a page the Chrome extension sent, with a check box on
 // each and a filter by type. It fills the composer's #picker panel, like the playlist picker.
 (() => {

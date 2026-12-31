@@ -1,4 +1,3 @@
-const $ = (id) => document.getElementById(id);
 const { parseQuery, siteOf, findTerms, applyDelta } = window;
 const state = {
   downloads: [],
@@ -45,16 +44,7 @@ const TABS = [
 
 // ---------------------------------------------------------------- helpers
 
-function size(n) {
-  if (!n) return "0 MB";
-  const u = ["B", "KB", "MB", "GB"];
-  let i = 0;
-  while (n >= 1024 && i < 3) {
-    n /= 1024;
-    i++;
-  }
-  return (i < 2 ? n.toFixed(0) : n.toFixed(1)) + " " + u[i];
-}
+const size = (n) => (n ? formatSize(n) : "0 MB");
 
 // "126.7 of 500.0 MB": the unit once when both sides share it.
 function sizeOf(a, b) {
@@ -64,13 +54,6 @@ function sizeOf(a, b) {
 }
 
 const eta = (s) => (s == null || !isFinite(s) ? "" : `${span(s)} left`);
-
-function el(tag, cls, text) {
-  const e = document.createElement(tag);
-  if (cls) e.className = cls;
-  if (text != null) e.textContent = text;
-  return e;
-}
 
 const files = (n) => `${n} ${n === 1 ? "file" : "files"}`;
 const sum = (list, fn) => list.reduce((t, d) => t + (fn(d) || 0), 0);
