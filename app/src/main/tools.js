@@ -84,9 +84,12 @@ function resetCache() {
 }
 
 function jsRuntimeArgs() {
-  // YouTube needs a JavaScript runtime to solve its player challenges. yt-dlp uses deno by default.
-  if (find("deno")) return [];
-  if (find("node")) return ["--js-runtimes", "node"];
+  // YouTube needs a JavaScript runtime to solve its player challenges.
+  // yt-dlp only searches PATH, which misses tools that winget installed, so it gets the full path.
+  for (const name of ["deno", "node"]) {
+    const bin = find(name);
+    if (bin) return ["--js-runtimes", `${name}:${bin}`];
+  }
   return [];
 }
 
