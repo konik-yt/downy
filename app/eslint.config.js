@@ -50,12 +50,8 @@ module.exports = [
     rules,
   },
   {
-    // Plain scripts that share one window: preload.js gives them `downy`, and icons.js
-    // sets icon() and paintIcons() for the others, names.js sets batchName(),
-    // sort.js sets newestFirst() and finishedOrder(), times.js sets formatTime() and
-    // timeInWords(), filetree.js sets fileTree(), trimmer.js sets trimmer(), playlist.js sets
-    // openPlaylist(), renderPlaylist() and playlistLink(), and motion.js sets
-    // roll(), morph(), popIcon() and placePill().
+    // Plain scripts that share one window: preload.js gives them `downy`, and each script
+    // uses functions the others define.
     basePath: ROOT,
     files: ["app/src/renderer/**/*.js"],
     languageOptions: {
