@@ -199,9 +199,10 @@ if (!app.requestSingleInstanceLock()) {
   }
 
   function reveal(id, select = true) {
-    const j = id && manager.get(id);
-    if (select && j?.filepath && fs.existsSync(j.filepath)) shell.showItemInFolder(j.filepath);
-    else if (j?.filepath) openFolder(path.dirname(j.filepath));
+    const file = id && manager.get(id)?.filepath;
+    if (select && file && fs.existsSync(file)) shell.showItemInFolder(file);
+    // The user may have picked a folder outside the download folder, which openFolder() refuses.
+    else if (file && fs.existsSync(path.dirname(file))) shell.openPath(path.dirname(file));
     else openFolder();
   }
 
@@ -209,7 +210,8 @@ if (!app.requestSingleInstanceLock()) {
   function openFolder(folder) {
     const root = path.resolve(settings.get().downloadDir);
     let dir = folder ? path.resolve(root, folder) : root;
-    if (dir !== root && !dir.startsWith(root + path.sep)) dir = root;
+    const inside = path.relative(root, dir);
+    if (path.isAbsolute(inside) || inside.split(path.sep)[0] === "..") dir = root;
     fs.mkdirSync(dir, { recursive: true });
     shell.openPath(dir);
   }
