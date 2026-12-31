@@ -41,17 +41,9 @@ function el(tag, cls, text) {
   return e;
 }
 
-// "Clip (1080p).mp4" -> ["Clip (1080p)", ".mp4"]
-function splitExt(name) {
-  const m = /^(.*?)(\.[a-z0-9]{1,8})?$/i.exec(name);
-  return [m[1], m[2] || ""];
-}
-
 // Keeps the start and the end of a long name, where files in a batch differ: "Detroit_Become…part01.rar".
-function middle(text, max = 34) {
-  if (text.length <= max) return text;
-  const tail = Math.min(14, Math.floor(max / 2.5));
-  return text.slice(0, max - tail - 1) + "…" + text.slice(-tail);
+function middle(text) {
+  return text.length <= 34 ? text : `${text.slice(0, 20)}…${text.slice(-13)}`;
 }
 
 // A folder inside the download folder goes by its short name, like YouTube\1080p.
@@ -66,7 +58,6 @@ const isGroup = () => view.collecting || view.entries.length > 1;
 const single = () => view.entries[0];
 const optionOf = (e, id) => e.options?.find((o) => o.id === id) || null;
 const entrySize = (e) => (e.kind === "file" ? e.size || 0 : optionOf(e, formats[e.id] || e.optionId)?.size || 0);
-const sorted = () => order.map((id) => view.entries.find((e) => e.id === id)).filter(Boolean);
 // The short name of a format on its tile: 1080p, 4K, MP3.
 const tileName = (o) => (o.kind !== "video" ? o.folder || o.kind.toUpperCase() : o.folder === "2160p" ? "4K" : o.folder);
 
@@ -81,9 +72,9 @@ function applySingle() {
     if (!nameEdited) $("name").value = t.name;
     $("ext").textContent = "";
   } else {
-    const [base, ext] = splitExt(t.name);
+    const base = window.stripExt(t.name);
     if (!nameEdited) $("name").value = base;
-    $("ext").textContent = ext;
+    $("ext").textContent = t.name.slice(base.length);
   }
   $("sub").textContent = [e.site, e.kind === "file" ? size(e.size) : ""].filter(Boolean).join(", ");
   for (const b of $("tiles").children) {
@@ -292,7 +283,7 @@ function renderGroup() {
   // Rows keep the order the user made. New arrivals go to the end.
   order = order.filter((id) => view.entries.some((e) => e.id === id));
   for (const e of view.entries) if (!order.includes(e.id)) order.push(e.id);
-  const entries = sorted();
+  const entries = order.map((id) => view.entries.find((e) => e.id === id));
   const n = entries.length;
   const sites = new Set(entries.map((e) => e.site));
   let title;
@@ -477,7 +468,6 @@ function update(next) {
     if (!wasGroup) seen.add(single()?.id); // the first file was already on screen
     renderGroup();
   } else {
-    $("goText").textContent = "Download";
     $("go").dataset.icon = "arrowDown";
     paintIcons($("go").parentElement);
     renderSingle();

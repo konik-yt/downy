@@ -3,7 +3,7 @@
 // Apple Photos. Drag a handle, drag the middle to move the whole part, or click the strip to bring
 // the nearest end there. On a handle, the arrow keys move one second, with Shift ten.
 //
-// trimmer({ duration, storyboard, onChange, screen }) returns { el, range }.
+// trimmer({ duration, storyboard, onChange, screen }) returns { el }.
 // storyboard comes from formats.js, or is null when the site has none, and then the strip is plain.
 // onChange({ start, end }) runs when a drag ends or a key moves a handle.
 // screen is an optional canvas that shows the frame under the handle while it moves. Without it,
@@ -141,14 +141,13 @@ window.trimmer = ({ duration, storyboard, onChange, screen = null }) => {
 
   let scrubbed = null;
   // Shows the frame and the time at t while something moves, or hides them when t is null.
-  function scrub(t, side) {
+  function scrub(t) {
     scrubbed = t;
     bubble.classList.toggle("on", t != null);
     screen?.classList.toggle("on", t != null);
     if (t == null) return;
     bubbleTime.textContent = formatTime(t);
     bubble.style.left = pct(t);
-    bubble.dataset.side = side;
     if (screen) drawFrame(screen, t);
     else if (sb) drawFrame(bubbleFrame, t);
   }
@@ -181,7 +180,7 @@ window.trimmer = ({ duration, storyboard, onChange, screen = null }) => {
     (handle || track).setPointerCapture(e.pointerId);
     (handle || handles[drag.side === "end" ? 1 : 0]).focus({ preventScroll: true });
     el.classList.add("dragging");
-    scrub(drag.side === "end" ? end : start, drag.side);
+    scrub(drag.side === "end" ? end : start);
   });
   el.addEventListener("pointermove", (e) => {
     if (!drag) return;
@@ -191,7 +190,7 @@ window.trimmer = ({ duration, storyboard, onChange, screen = null }) => {
       end = start + drag.length;
       paint();
     } else move(drag.side, t);
-    scrub(drag.side === "end" ? end : start, drag.side);
+    scrub(drag.side === "end" ? end : start);
   });
   const release = () => {
     if (!drag) return;
@@ -218,5 +217,5 @@ window.trimmer = ({ duration, storyboard, onChange, screen = null }) => {
   }
 
   paint();
-  return { el, range: () => ({ start, end }) };
+  return { el };
 };
