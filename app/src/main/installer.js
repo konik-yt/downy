@@ -29,20 +29,24 @@ function winget(args, onLine) {
       return reject(e);
     }
     const tail = [];
-    let buf = "";
-    const read = (d) => {
-      buf += d;
-      const parts = buf.split(/[\r\n]+/);
-      buf = parts.pop();
-      for (const line of parts.map((l) => l.trim()).filter(Boolean)) {
-        onLine?.(line);
-        tail.push(line);
-        if (tail.length > 6) tail.shift();
-      }
-      if (buf.trim()) onLine?.(buf.trim()); // progress bars redraw without a newline
+    const keep = (line) => {
+      tail.push(line);
+      if (tail.length > 6) tail.shift();
     };
-    proc.stdout.on("data", read);
-    proc.stderr.on("data", read);
+    for (const stream of [proc.stdout, proc.stderr]) {
+      let buf = "";
+      stream.on("data", (d) => {
+        buf += d;
+        const parts = buf.split(/[\r\n]+/);
+        buf = parts.pop();
+        for (const line of parts.map((l) => l.trim()).filter(Boolean)) {
+          onLine?.(line);
+          keep(line);
+        }
+        if (buf.trim()) onLine?.(buf.trim()); // progress bars redraw without a newline
+      });
+      stream.on("end", () => buf.trim() && keep(buf.trim()));
+    }
     proc.on("error", (e) => reject(e.code === "ENOENT"
       ? new Error("winget is not on this PC. Install App Installer from the Microsoft Store, then try again.")
       : e));

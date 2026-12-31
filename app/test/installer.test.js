@@ -65,3 +65,19 @@ test("yt-dlp gets the full path of a runtime that winget left off PATH", { skip:
   assert.deepEqual(tools.jsRuntimeArgs(), ["--js-runtimes", `deno:${deno}`]);
 });
 
+test("a failed install shows winget's last error, even without a newline or mixed with other output", async (t) => {
+  t.mock.method(tools, "status", () => ({ ytdlp: null, ffmpeg: "x", jsRuntime: "x" }));
+  const installer = new Installer(tempDir(t));
+  const installing = installer.install();
+  await turn();
+  const proc = runs.at(-1);
+  proc.stdout.write("Found yt-dlp\n  1.0 MB / 2.0 MB");
+  await turn();
+  proc.stderr.write("The installer hash does not match");
+  await turn();
+  await proc.exit(1);
+  const state = await installing;
+  assert.equal(state.running, false);
+  assert.equal(state.error, "yt-dlp could not be installed. The installer hash does not match");
+});
+
