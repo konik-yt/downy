@@ -1,16 +1,15 @@
-// Shared pieces for the CLI tests: a local API server on a free port, a file server and a way to run the CLI.
+// Shared pieces for the CLI tests: a local API server on a free port, files to download and a way to run the CLI.
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const crypto = require("crypto");
 const fs = require("fs");
-const http = require("http");
-const net = require("net");
 const os = require("os");
 const path = require("path");
 const { spawn } = require("child_process");
 const { Manager } = require("../src/main/manager");
 const { Settings } = require("../src/main/settings");
+const { EXIT } = require("../src/cli/errors");
+const { fileServer, freePort, randomBytes, sha256, sleep } = require("./helpers");
 
 const APP_DIR = path.resolve(__dirname, "..");
 
@@ -19,36 +18,6 @@ const CLI_PATH = path.join(APP_DIR, "src", "cli", "downy.js");
 let serverMod;
 
 let apiPort;
-
-function sha256(buf) {
-  return crypto.createHash("sha256").update(buf).digest("hex");
-}
-
-function deterministicBuffer(size, seed = 0x5a) {
-  const buf = Buffer.allocUnsafe(size);
-  let state = seed >>> 0;
-  for (let i = 0; i < size; i += 1) {
-    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
-    buf[i] = (state >>> 24) & 0xff;
-  }
-  return buf;
-}
-
-// The API server reads its port once, so a test file keeps one port and binds it again for each test.
-// Test files run at the same time. Each starts looking at its own place, below the ports the system
-// hands out for listen(0), so no other test can take the port in between.
-async function freePort() {
-  for (let port = 20000 + (process.pid % 12000); ; port += 1) {
-    const s = net.createServer();
-    const free = await new Promise((resolve) => {
-      s.once("error", () => resolve(false));
-      s.listen(port, "127.0.0.1", () => resolve(true));
-    });
-    if (!free) continue;
-    await new Promise((resolve) => s.close(resolve));
-    return port;
-  }
-}
 
 function parseSingleJson(text, label = "output") {
   const trimmed = text.trim();
@@ -107,153 +76,16 @@ function runProcess(command, args, { env, cwd = APP_DIR, timeoutMs = 45000 } = {
   });
 }
 
-async function startFixtureServer() {
-  const fastBuf = deterministicBuffer(512 * 1024, 17);
-  const slowBuf = deterministicBuffer(512 * 1024, 99);
-  const htmlBuf = Buffer.from("<html>hi</html>", "utf8");
-  const fastHash = sha256(fastBuf);
-  const slowHash = sha256(slowBuf);
-
-  const requests = [];
-  const fullUrls = [];
-  const rangesByPath = new Map();
-
-  function recordRequest(p, req) {
-    requests.push({ method: req.method, path: p, url: req.url, range: req.headers.range || null });
-    fullUrls.push(req.url);
-    if (req.headers.range) {
-      if (!rangesByPath.has(p)) rangesByPath.set(p, []);
-      rangesByPath.get(p).push(req.headers.range);
-    }
-  }
-
-  function sendThrottled(req, res, body, chunkSize, delayMs) {
-    let offset = 0;
-    let timer = null;
-    const stop = () => {
-      if (timer) {
-        clearTimeout(timer);
-        timer = null;
-      }
-    };
-    req.on("close", stop);
-    res.on("close", stop);
-
-    const pump = () => {
-      if (res.destroyed || res.writableEnded) return;
-      const end = Math.min(offset + chunkSize, body.length);
-      const chunk = body.subarray(offset, end);
-      offset = end;
-      if (offset >= body.length) {
-        res.end(chunk);
-        return;
-      }
-      res.write(chunk);
-      timer = setTimeout(pump, delayMs);
-    };
-    pump();
-  }
-
-  function serveBuffer(req, res, buf, { type = "application/octet-stream", throttle = null } = {}) {
-    const baseHeaders = {
-      "Content-Type": type,
-      "Accept-Ranges": "bytes",
-    };
-
-    const rangeHeader = req.headers.range;
-    const match = typeof rangeHeader === "string" ? /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim()) : null;
-    if (match && (match[1] !== "" || match[2] !== "")) {
-      let start;
-      let end;
-      if (match[1] === "") {
-        const suffix = Number(match[2]);
-        start = Math.max(0, buf.length - suffix);
-        end = buf.length - 1;
-      } else {
-        start = Number(match[1]);
-        end = match[2] === "" ? buf.length - 1 : Math.min(Number(match[2]), buf.length - 1);
-      }
-
-      if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start >= buf.length || start > end) {
-        res.writeHead(416, { "Content-Range": `bytes */${buf.length}` });
-        res.end();
-        return;
-      }
-
-      const slice = buf.subarray(start, end + 1);
-      res.writeHead(206, {
-        ...baseHeaders,
-        "Content-Range": `bytes ${start}-${end}/${buf.length}`,
-        "Content-Length": slice.length,
-      });
-      if (req.method === "HEAD") {
-        res.end();
-        return;
-      }
-      if (throttle) {
-        sendThrottled(req, res, slice, throttle.chunkSize, throttle.delayMs);
-        return;
-      }
-      res.end(slice);
-      return;
-    }
-
-    res.writeHead(200, {
-      ...baseHeaders,
-      "Content-Length": buf.length,
-    });
-    if (req.method === "HEAD") {
-      res.end();
-      return;
-    }
-    if (throttle) {
-      sendThrottled(req, res, buf, throttle.chunkSize, throttle.delayMs);
-      return;
-    }
-    res.end(buf);
-  }
-
-  const server = http.createServer((req, res) => {
-    const p = req.url.split("?")[0];
-    recordRequest(p, req);
-
-    if (p === "/fast.bin") {
-      serveBuffer(req, res, fastBuf);
-      return;
-    }
-    if (p === "/slow.bin") {
-      serveBuffer(req, res, slowBuf, { throttle: { chunkSize: 16 * 1024, delayMs: 60 } });
-      return;
-    }
-    if (p === "/webpage") {
-      res.writeHead(200, {
-        "Content-Type": "text/html; charset=utf-8",
-        "Content-Length": htmlBuf.length,
-      });
-      res.end(req.method === "HEAD" ? undefined : htmlBuf);
-      return;
-    }
-    res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
-    res.end(req.method === "HEAD" ? undefined : "Not Found");
+// Files on a local server. slow.bin stops after its first 64 KB until `fixtures.release("/slow.bin")`.
+async function serveFixtures(t) {
+  const fastBuf = randomBytes(512 * 1024);
+  const slowBuf = randomBytes(512 * 1024);
+  const srv = await fileServer(t, {
+    "/fast.bin": { body: fastBuf },
+    "/slow.bin": { body: slowBuf, stall: 64 * 1024 },
+    "/webpage": { body: Buffer.from("<html>hi</html>"), type: "text/html; charset=utf-8" },
   });
-
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address();
-
-  return {
-    base: `http://127.0.0.1:${port}`,
-    fastBuf,
-    slowBuf,
-    fastHash,
-    slowHash,
-    requests,
-    fullUrls,
-    rangesFor: (p) => rangesByPath.get(p) || [],
-    close: () => new Promise((resolve) => {
-      server.closeAllConnections();
-      server.close(resolve);
-    }),
-  };
+  return { ...srv, fastBuf, slowBuf, fastHash: sha256(fastBuf), slowHash: sha256(slowBuf) };
 }
 
 async function startHarness(t) {
@@ -263,7 +95,7 @@ async function startHarness(t) {
   fs.mkdirSync(userDataDir, { recursive: true });
   fs.mkdirSync(downloadDir, { recursive: true });
 
-  const token = crypto.randomBytes(16).toString("hex");
+  const token = randomBytes(16).toString("hex");
   fs.writeFileSync(path.join(userDataDir, "api-token"), token, "utf8");
 
   const settings = new Settings(userDataDir);
@@ -278,7 +110,11 @@ async function startHarness(t) {
   });
 
   const manager = new Manager({ dataDir: userDataDir, cache: {}, settings });
-  const fixtures = await startFixtureServer();
+  t.after(async () => {
+    await manager.shutdown();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const fixtures = await serveFixtures(t);
   const apiServer = await serverMod.startServer({
     token,
     extensionVersion: "0.0.0",
@@ -295,16 +131,10 @@ async function startHarness(t) {
       grab: () => {},
     },
   });
-
-  t.after(async () => {
-    await new Promise((resolve) => {
-      apiServer.closeAllConnections();
-      apiServer.close(resolve);
-    });
-    await manager.shutdown();
-    await fixtures.close();
-    fs.rmSync(root, { recursive: true, force: true });
-  });
+  t.after(() => new Promise((resolve) => {
+    apiServer.closeAllConnections();
+    apiServer.close(resolve);
+  }));
 
   const runCli = (args, { env = {}, cwd = APP_DIR } = {}) => {
     const childEnv = {
@@ -317,7 +147,31 @@ async function startHarness(t) {
     return runProcess(process.execPath, [CLI_PATH, ...args], { env: childEnv, cwd });
   };
 
-  return { root, userDataDir, downloadDir, token, port: apiPort, manager, settings, fixtures, runCli };
+  // Adds a file from the fixtures and returns the download the CLI prints.
+  const add = async (file, ...args) => {
+    const res = await runCli(["add", `${fixtures.base}/${file}`, ...args, "--json"]);
+    assert.equal(res.code, EXIT.OK, res.stderr);
+    return parseSingleJson(res.stdout);
+  };
+
+  const status = async (id) => {
+    const res = await runCli(["status", id, "--json"]);
+    assert.equal(res.code, EXIT.OK, res.stderr);
+    return parseSingleJson(res.stdout);
+  };
+
+  // Waits until the CLI reports bytes of a running download.
+  const downloading = async (id) => {
+    const end = Date.now() + 10000;
+    for (;;) {
+      const d = await status(id);
+      if (d.state === "downloading" && d.bytesDone > 0) return;
+      assert.ok(Date.now() < end, `No bytes in 10 s: ${d.state}, ${d.bytesDone} bytes`);
+      await sleep(100);
+    }
+  };
+
+  return { root, userDataDir, port: apiPort, settings, fixtures, runCli, add, status, downloading };
 }
 
 test.before(async () => {
@@ -326,4 +180,4 @@ test.before(async () => {
   serverMod = require("../src/main/server");
 });
 
-module.exports = { APP_DIR, sha256, freePort, parseSingleJson, assertErrorJson, runProcess, startHarness };
+module.exports = { APP_DIR, parseSingleJson, assertErrorJson, runProcess, startHarness };

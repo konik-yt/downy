@@ -10,16 +10,17 @@ const { run: runCliInProcess } = require("../src/cli/downy");
 const { createClient, resolvePort } = require("../src/cli/client");
 const { formatDownloadTable } = require("../src/cli/format");
 const { parseArgs, parseRate, COMMANDS, GLOBAL_OPTIONS } = require("../src/cli/parse");
-const { APP_DIR, freePort, parseSingleJson, assertErrorJson } = require("./cli-helpers");
+const { freePort } = require("./helpers");
+const { APP_DIR, parseSingleJson, assertErrorJson } = require("./cli-helpers");
 
-async function runCompletion(argv) {
+async function runInProcess(argv, { client, stdoutIsTTY = true } = {}) {
   let stdout = "";
   let stderr = "";
   const code = await runCliInProcess(argv, {
     stdout: { write(chunk) { stdout += chunk; } },
     stderr: { write(chunk) { stderr += chunk; } },
-    stdoutIsTTY: true,
-    createClient: () => assert.fail("completion must not talk to Downy"),
+    stdoutIsTTY,
+    createClient: () => (client ? { ...client, close: () => {} } : assert.fail("this command must not talk to Downy")),
   });
   return { code, stdout, stderr };
 }
@@ -194,11 +195,7 @@ test("another program answering 404 on the port is reported as not Downy, and Do
 });
 
 test("an option value that looks like --json does not pick the error format", async () => {
-  const errorFor = async (argv, stdoutIsTTY) => {
-    let stderr = "";
-    await runCliInProcess(argv, { stdout: { write() {} }, stderr: { write(chunk) { stderr += chunk; } }, stdoutIsTTY });
-    return stderr;
-  };
+  const errorFor = async (argv, stdoutIsTTY) => (await runInProcess(argv, { stdoutIsTTY })).stderr;
   assert.equal(JSON.parse(await errorFor(["add", "--dir", "--no-json", "ftp://bad"], false)).code, "BAD_URL");
   assert.match(await errorFor(["add", "--name", "--json", "ftp://bad"], true), /^Error: /);
   // A real --json still counts, even after the word that failed.
@@ -268,7 +265,7 @@ test("parseRate and parseArgs validate rates, options, and commands", () => {
 });
 
 test("completion powershell prints every command with its options and never creates a client", async () => {
-  const res = await runCompletion(["completion", "powershell"]);
+  const res = await runInProcess(["completion", "powershell"]);
   assert.equal(res.code, EXIT.OK, res.stderr);
   assert.match(res.stdout, /Register-ArgumentCompleter -Native/);
   // eslint-disable-next-line no-control-regex
@@ -287,55 +284,23 @@ test("completion powershell prints every command with its options and never crea
     assert.ok(globals.includes(`'${name}'`), `Script is missing global option ${name}`);
   }
 
-  assert.equal((await runCompletion(["completion", "powershell", "--json"])).stdout, res.stdout);
+  assert.equal((await runInProcess(["completion", "powershell", "--json"])).stdout, res.stdout);
 });
 
 test("completion refuses a missing shell, an unknown shell and extra arguments", async () => {
   for (const argv of [["completion"], ["completion", "bash"], ["completion", "powershell", "x"], ["completion", "powershell", "--all"]]) {
-    const res = await runCompletion(argv);
+    const res = await runInProcess(argv);
     assert.equal(res.code, EXIT.USAGE, argv.join(" "));
     assert.equal(res.stdout, "");
   }
 });
 
 test("pause and resume human output report actual state for done downloads", async () => {
-  const makeBufferStream = () => {
-    let text = "";
-    return {
-      write(chunk) { text += String(chunk); },
-      value: () => text,
-    };
-  };
-
-  const makeMockClient = (state) => () => ({
-    pause: async ({ id }) => ({ id, state }),
-    resume: async ({ id }) => ({ id, state }),
-    close: () => {},
-  });
-
-  const pauseOut = makeBufferStream();
-  const pauseErr = makeBufferStream();
-  const pauseCode = await runCliInProcess(["pause", "dl-1", "--no-json"], {
-    stdout: pauseOut,
-    stderr: pauseErr,
-    stdoutIsTTY: true,
-    createClient: makeMockClient("done"),
-  });
-  assert.equal(pauseCode, EXIT.OK);
-  assert.equal(pauseErr.value(), "");
-  assert.equal(pauseOut.value(), "Download dl-1 is done.\n");
-
-  const resumeOut = makeBufferStream();
-  const resumeErr = makeBufferStream();
-  const resumeCode = await runCliInProcess(["resume", "dl-1", "--no-json"], {
-    stdout: resumeOut,
-    stderr: resumeErr,
-    stdoutIsTTY: true,
-    createClient: makeMockClient("done"),
-  });
-  assert.equal(resumeCode, EXIT.OK);
-  assert.equal(resumeErr.value(), "");
-  assert.equal(resumeOut.value(), "Download dl-1 is done.\n");
+  const answer = async ({ id }) => ({ id, state: "done" });
+  for (const command of ["pause", "resume"]) {
+    const res = await runInProcess([command, "dl-1", "--no-json"], { client: { [command]: answer } });
+    assert.deepEqual(res, { code: EXIT.OK, stdout: "Download dl-1 is done.\n", stderr: "" });
+  }
 });
 
 test("list --status filters by one or multiple statuses and rejects unknown ones", async () => {
@@ -345,43 +310,25 @@ test("list --status filters by one or multiple statuses and rejects unknown ones
     { id: "d3", state: "done", url: "https://example.com/3" },
   ];
 
-  const runList = async (args) => {
-    let out = "";
-    let err = "";
-    const code = await runCliInProcess(args, {
-      stdout: { write(chunk) { out += String(chunk); } },
-      stderr: { write(chunk) { err += String(chunk); } },
-      stdoutIsTTY: false,
-      createClient: () => ({
-        list: async () => sample,
-        close: () => {},
-      }),
-    });
-    return { code, stdout: out, stderr: err };
-  };
+  const runList = (args) => runInProcess(args, { client: { list: async () => sample }, stdoutIsTTY: false });
 
-  // Single status
   const single = await runList(["list", "--status", "paused", "--json"]);
   assert.equal(single.code, EXIT.OK, single.stderr);
   assert.deepEqual(parseSingleJson(single.stdout).map((d) => d.id), ["d1"]);
 
-  // Two statuses
   const multi = await runList(["list", "--status", "paused,error", "--json"]);
   assert.equal(multi.code, EXIT.OK, multi.stderr);
   assert.deepEqual(parseSingleJson(multi.stdout).map((d) => d.id), ["d1", "d2"]);
 
-  // Two statuses with spaces around the comma
   const spaced = await runList(["list", "--status", "paused, error", "--json"]);
   assert.equal(spaced.code, EXIT.OK, spaced.stderr);
   assert.deepEqual(parseSingleJson(spaced.stdout).map((d) => d.id), ["d1", "d2"]);
 
-  // Unknown status
   const bad = await runList(["list", "--status", "bogus", "--json"]);
   const payload = assertErrorJson(bad, EXIT.USAGE, "INVALID_OPTION");
   assert.match(payload.error, /queued/);
   assert.match(payload.error, /cancelled/);
 
-  // Empty and comma-only statuses
   for (const raw of ["", ","]) {
     const empty = await runList(["list", "--status", raw, "--json"]);
     const emptyPayload = assertErrorJson(empty, EXIT.USAGE, "INVALID_OPTION");
