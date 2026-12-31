@@ -1,8 +1,10 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("fs");
+const path = require("path");
 const {
   isYoutubeUrl, isHttpUrl, isSingleVideo, playlistUrl, parseListing, pickOption, QUALITIES, publicQualities,
-  humanSize, buildOptions, publicOptions, cookieFile, storyboard, InfoCache,
+  humanSize, buildOptions, publicOptions, cookieFile, storyboard, InfoCache, TTL,
 } = require("../src/main/formats");
 const { tempDir } = require("./helpers");
 
@@ -178,6 +180,54 @@ test("InfoCache keeps sourceAddress entries separate from the plain URL entry", 
     { url, sourceAddress: undefined },
     { url, sourceAddress: "10.0.0.2" },
   ]);
+});
+
+test("page cookies are forgotten after an hour, or a day after a download last used them", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const cache = new InfoCache(tempDir(t));
+  let sent;
+  cache.extract = async (_url, cookies) => {
+    sent = cookies;
+    return { formats: [] };
+  };
+  const cookies = [{ name: "sid", value: "secret", domain: "a.example" }];
+  const read = (url) => cache.get(url, { fresh: true }).then(() => sent);
+
+  await cache.get("https://a.example/hovered", { cookies });
+  assert.equal(sent, cookies);
+  t.mock.timers.tick(TTL);
+  assert.equal(cache.cookies.size, 0, "nothing is left in memory");
+  assert.equal(await read("https://a.example/hovered"), undefined);
+
+  const url = "https://a.example/downloaded";
+  await cache.get(url, { cookies });
+  await cache.get(url); // starting the download reads the formats again, without cookies
+  await cache.get(url, { cookies }); // and the user hovers over the video once more
+  t.mock.timers.tick(TTL * 5);
+  assert.equal(await read(url), cookies, "a long download can still refresh its links");
+  t.mock.timers.tick(TTL * 24);
+  assert.equal(cache.cookies.size, 0);
+});
+
+test("prune deletes cookie files a crash left behind, but not one a running yt-dlp may still read", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const dir = tempDir(t);
+  const cache = new InfoCache(dir);
+  const old = path.join(dir, "cookies-1-2-abc.txt");
+  const recent = path.join(dir, "cookies-1-3-def.txt");
+  const other = path.join(dir, "notes.txt");
+  for (const f of [old, recent, other]) fs.writeFileSync(f, "x");
+  const hourAgo = new Date(Date.now() - TTL);
+  for (const f of [old, other]) fs.utimesSync(f, hourAgo, hourAgo);
+
+  cache.prune(new Set());
+  assert.equal(fs.existsSync(old), false);
+  t.mock.timers.tick(2 * 60 * 1000); // yt-dlp's time limit
+  assert.equal(fs.existsSync(recent), true);
+  t.mock.timers.tick(2 * 60 * 1000);
+  for (let i = 0; i < 1000 && fs.existsSync(recent); i++) await new Promise(setImmediate);
+  assert.equal(fs.existsSync(recent), false, "gone without another start");
+  assert.equal(fs.existsSync(other), true);
 });
 
 // ------------------------------------------------------------------ playlists

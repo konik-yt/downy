@@ -6,6 +6,9 @@ const { execFile } = require("child_process");
 const tools = require("./tools");
 
 const TTL = 60 * 60 * 1000; // stream URLs stay valid for several hours; one hour is safe.
+const COOKIE_KEEP = 24 * TTL;
+const EXTRACT_TIMEOUT = 2 * 60 * 1000;
+const JAR_LIFE = 2 * EXTRACT_TIMEOUT; // no yt-dlp still reads a cookie file older than this.
 const YOUTUBE_HOSTS = /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com)$/i;
 const YOUTU_BE_HOST = /(^|\.)youtu\.be$/i;
 const YOUTUBE_COM_HOST = /(^|\.)youtube\.com$/i;
@@ -319,19 +322,19 @@ class InfoCache {
     this.listings = new Map(); // url -> { at, listing }
     this.pendingListings = new Map();
     // Page cookies the extension sent, kept in memory only, for when stream links need refreshing.
-    this.cookies = new Map();
+    this.cookies = new Map(); // url -> { list, used, timer }
     fs.mkdirSync(dir, { recursive: true });
   }
 
   async get(url, { fresh = false, cookies, sourceAddress } = {}) {
     if (!isHttpUrl(url)) throw new Error("Downy can only read http and https pages");
     for (const [key, e] of this.entries) if (Date.now() - e.at >= TTL) this.entries.delete(key);
-    if (Array.isArray(cookies) && cookies.length && !isYoutubeUrl(url)) this.cookies.set(url, cookies);
+    const list = this.keepCookies(url, cookies);
     const key = sourceAddress ? `${url} via ${sourceAddress}` : url;
     const hit = this.entries.get(key);
     if (!fresh && hit && Date.now() - hit.at < TTL) return hit;
     if (this.pending.has(key)) return this.pending.get(key);
-    const job = this.extract(url, this.cookies.get(url), sourceAddress).then(async (info) => {
+    const job = this.extract(url, list, sourceAddress).then(async (info) => {
       // Named after the cache key, since the video id comes from the site and could hold "..\".
       const name = crypto.createHash("sha256").update(key).digest("hex").slice(0, 32);
       const file = path.join(this.dir, `${name}.info.json`);
@@ -342,6 +345,21 @@ class InfoCache {
     }).finally(() => this.pending.delete(key));
     this.pending.set(key, job);
     return job;
+  }
+
+  // The extension sends cookies for every video the mouse rests on, so they are forgotten after an hour.
+  // Downy itself reads a page without sending any, for a download, and that keeps them for a day.
+  keepCookies(url, sent) {
+    const kept = this.cookies.get(url);
+    const given = Array.isArray(sent) && sent.length > 0 && !isYoutubeUrl(url);
+    if (!given && !kept) return undefined;
+    clearTimeout(kept?.timer);
+    const list = given ? sent : kept.list;
+    const used = !given || !!kept?.used;
+    const timer = setTimeout(() => this.cookies.delete(url), used ? COOKIE_KEEP : TTL);
+    timer.unref();
+    this.cookies.set(url, { list, used, timer });
+    return list;
   }
 
   // The videos of a playlist or channel tab, from one `--flat-playlist` run. Kept in memory only, so
@@ -361,17 +379,22 @@ class InfoCache {
     return job;
   }
 
-  // Deletes info files older than the TTL that no download in `keep` (a Set of paths) still needs.
+  // Deletes info files older than the TTL that no download in `keep` (a Set of paths) still needs, and
+  // cookie files left behind when Downy closed while yt-dlp ran. That yt-dlp may still be running, and
+  // it writes the file again when it ends, so a recent one is deleted once yt-dlp's time is up.
   prune(keep) {
     let names = [];
     try {
       names = fs.readdirSync(this.dir);
     } catch {}
     for (const name of names) {
-      if (!name.endsWith(".info.json")) continue;
       const file = path.join(this.dir, name);
       try {
-        if (!keep.has(path.resolve(file)) && Date.now() - fs.statSync(file).mtimeMs > TTL) fs.rmSync(file, { force: true });
+        const age = Date.now() - fs.statSync(file).mtimeMs;
+        if (/^cookies-.*\.txt$/.test(name)) {
+          if (age > JAR_LIFE) fs.rmSync(file, { force: true });
+          else setTimeout(() => fs.rm(file, { force: true }, () => {}), JAR_LIFE).unref();
+        } else if (name.endsWith(".info.json") && age > TTL && !keep.has(path.resolve(file))) fs.rmSync(file, { force: true });
       } catch {}
     }
   }
@@ -397,7 +420,7 @@ class InfoCache {
     args.push("--", url);
     const done = () => jar && fs.rm(jar, { force: true }, () => {});
     return new Promise((resolve, reject) => {
-      execFile(bin, args, { windowsHide: true, maxBuffer: 256 * 1024 * 1024, timeout: flat ? 300000 : 120000, env: CHILD_ENV },
+      execFile(bin, args, { windowsHide: true, maxBuffer: 256 * 1024 * 1024, timeout: flat ? 300000 : EXTRACT_TIMEOUT, env: CHILD_ENV },
         (err, stdout, stderr) => {
           done();
           if (err) {
