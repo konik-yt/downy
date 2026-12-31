@@ -81,6 +81,7 @@
     const paintCount = () => {
       const n = pk.picked.size;
       count.textContent = `${n} of ${g.entries.length} picked` + (pk.have.size ? `, ${pk.have.size} you already have` : "");
+      if (pk.busy) return;
       go.textContent = n ? `Download ${files(n)}` : "Pick files to download";
       go.disabled = !n;
     };
@@ -107,22 +108,30 @@
     none.onclick = () => pickShown(false);
     cancel.onclick = closePicker;
     go.onclick = async () => {
-      if (!pk.picked.size) return;
+      if (!pk.picked.size || pk.busy) return;
+      pk.busy = true;
       go.disabled = true;
       cancel.disabled = true;
       // In page order, which is the order the batch runs in.
       const ids = g.entries.filter((e) => pk.picked.has(e.id)).map((e) => e.id);
       go.textContent = `Checking ${files(ids.length)}`;
-      setHint(`Checking ${ids.length === 1 ? "the link" : `${ids.length} links`}`, false, "loader");
+      const checking = `Checking ${ids.length === 1 ? "the link" : `${ids.length} links`}`;
+      setHint(checking, false, "loader");
       const res = await downy.downloadLinks(g.id, ids, state.scheduleMode);
+      pk.busy = false;
+      // The picker may be closed by now and the hint may say something newer.
+      if ($("composerHint").textContent === checking) defaultHint();
       if (!res.ok) {
+        if (state.picker !== pk) return toast(res.error, true);
         cancel.disabled = false;
         setHint(res.error, true, "alert");
         return paintCount();
       }
       const { batch, added, failed } = res.data;
-      if (state.picker === pk) closePicker();
-      defaultHint();
+      if (state.picker === pk) {
+        closePicker();
+        defaultHint();
+      }
       if (failed.length) {
         const first = failed[0];
         toast(`${files(added)} added. ${failed.length} could not be downloaded: ${first.name} (${first.error})${failed.length > 1 ? " and more" : ""}`, true);

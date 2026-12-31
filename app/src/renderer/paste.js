@@ -147,17 +147,23 @@
       pk.busy = true;
       pk.busyLabel = `Checking ${links(picked.length)}`;
       paintCount();
-      if (files) setHint(`Checking ${files === 1 ? "the link" : `${files} links`}`, false, "loader");
+      const checking = `Checking ${files === 1 ? "the link" : `${files} links`}`;
+      if (files) setHint(checking, false, "loader");
       const res = await downy.downloadPaste(picked, pk.quality, state.scheduleMode);
       pk.busy = false;
       pk.busyLabel = "";
+      // The picker may be closed by now and the hint may say something newer.
+      if ($("composerHint").textContent === checking) defaultHint();
       if (!res.ok) {
+        if (state.picker !== pk) return toast(res.error, true);
         setHint(res.error, true, "alert");
-        return paintCount();
+        return pk.paintCount();
       }
       const { batch, added, failed } = res.data;
-      if (state.picker === pk) closePicker();
-      defaultHint();
+      if (state.picker === pk) {
+        closePicker();
+        defaultHint();
+      }
       if (failed.length) {
         const first = failed[0];
         toast(`${links(added)} added. ${failed.length} could not be downloaded: ${first.name} (${first.error})${failed.length > 1 ? " and more" : ""}`, true);
@@ -173,6 +179,8 @@
     panel.hidden = false;
     paintChips();
     paintCount();
+    // The schedule button draws the picker again, so a check that ends later must find the buttons now on screen.
+    pk.paintCount = paintCount;
     go.focus();
   };
 })();

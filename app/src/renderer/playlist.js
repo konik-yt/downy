@@ -114,7 +114,7 @@ Downy already has this video`;
       const n = pk.picked.size;
       count.textContent = `${n} of ${ids.length} picked` + (pk.have.size ? `, ${pk.have.size} you already have` : "");
       go.textContent = n ? `Download ${videos(n)}` : "Pick videos to download";
-      go.disabled = !n;
+      go.disabled = !n || !!pk.busy;
     };
     const paintChips = () => {
       for (const [id, b] of chips) b.setAttribute("aria-pressed", String(id === pk.quality));
@@ -133,12 +133,14 @@ Downy already has this video`;
     none.onclick = () => pickAll(false);
     cancel.onclick = closePicker;
     go.onclick = async () => {
-      if (!pk.picked.size) return;
-      go.disabled = true;
+      if (!pk.picked.size || pk.busy) return;
+      pk.busy = true;
+      paintCount();
       let batch;
       try {
         ({ batch } = await call(downy.downloadPlaylist, pk.url, [...pk.picked], pk.quality));
       } catch {
+        pk.busy = false;
         return paintCount();
       }
       // The picker may have been closed, or the box used for another link, while Downy added the videos.
