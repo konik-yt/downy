@@ -460,6 +460,7 @@
   let engCrashFlashUntil = 0;
 
   function initEngineSim(seedMidway = false) {
+    engCrashFlashUntil = 0;
     const lanes = engSingleMode ? 1 : 8;
     const weights = engSingleMode ? [0.48] : [1.5, 0.35, 1.4, 0.8, 1.35, 0.42, 1.15, 0.9];
     engModel = createSegmentedModel(800, lanes, weights);
@@ -561,6 +562,9 @@
     initEngineSim(false);
   });
 
+  // With reduced motion no loop runs, so the end of a simulated fault needs its own render.
+  const endFault = (ms) => setTimeout(() => renderEngineUI(performance.now()), ms);
+
   engTriggerRetry.addEventListener("click", () => {
     const now = performance.now();
     const target = engModel.segments.find((s) => !s.done && s.lane === 5) || engModel.segments.find((s) => !s.done);
@@ -572,6 +576,7 @@
     engModel.lastEvent = `Lane ${target.lane} got HTTP 429 — backing off before retrying from ${Math.round(target.pos)} MB`;
     engModel.eventTone = "warn";
     renderEngineUI(now);
+    endFault(2600);
   });
 
   engTriggerCrash.addEventListener("click", () => {
@@ -585,6 +590,7 @@
     engModel.lastEvent = `Resumed all lanes at ${formatSize(saved)} from 1s disk checkpoint`;
     engModel.eventTone = "steal";
     renderEngineUI(now);
+    endFault(1150);
   });
 
   initEngineSim(true);
