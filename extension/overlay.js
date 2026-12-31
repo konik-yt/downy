@@ -149,18 +149,7 @@
 
     // video: { id, url }. The button goes into `container`.
     attach(video, container) {
-      if (video.id !== this.video?.id) {
-        this.video = video;
-        this.formats = null;
-        this.formatsFor = null;
-        this.failedFor = null;
-        this.loading = null;
-        this.activeId = null;
-        clearTimeout(this.pollTimer);
-        this.doneId = null;
-        this.setIdle();
-        this.closeMenu();
-      }
+      if (video.id !== this.video?.id) this.setVideo(video);
       if (this.host.parentElement !== container) container.append(this.host);
       this.container = container;
       this.updateVisibility();
@@ -169,7 +158,21 @@
     detach() {
       this.host.remove();
       this.container = null;
-      this.video = null;
+      this.setVideo(null);
+    }
+
+    // Drops everything about the previous video, such as the download being followed.
+    setVideo(video) {
+      this.video = video;
+      this.formats = null;
+      this.formatsFor = null;
+      this.failedFor = null;
+      this.loading = null;
+      this.activeId = null;
+      clearTimeout(this.pollTimer);
+      this.doneId = null;
+      this.setIdle();
+      this.closeMenu();
     }
 
     get busy() {
