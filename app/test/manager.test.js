@@ -5,7 +5,7 @@ const path = require("path");
 const { once } = require("events");
 const tools = require("../src/main/tools");
 const { fileServer, randomBytes, tempDir } = require("./helpers");
-const { manager, savedRows, rowsFor, filesFor, at, statuses, askedFor, settle, savedNames, until } = require("./manager-helpers");
+const { manager, savedRows, rowsFor, row, filesFor, at, statuses, askedFor, settle, savedNames, until } = require("./manager-helpers");
 
 test("a file download lands in the Downloads folder and keeps cookies out of the saved list", async (t) => {
   const body = randomBytes(3 * 1024 * 1024 + 7);
@@ -238,16 +238,23 @@ test("cleanup only deletes files inside a parts folder", (t) => {
 });
 
 test("pause, cancel and clear work on downloads that are not running", (t) => {
-  const row = (id, status, created) => ({ id, status, kind: "file", created, streams: [] });
-  const { m } = manager(t, { saved: [row("p", "paused", 1), row("d", "done", 2), row("e", "error", 3), row("c", "cancelled", 4)] });
+  const { m } = manager(t, { saved: Object.entries({ p: "paused", d: "done", e: "error", c: "cancelled", q: "queued" }).map(([id, status]) => row(id, { status })) });
+  for (const id of ["p", "d", "e", "c", "q"]) m.pause(id);
+  assert.deepEqual(statuses(m), { p: "paused", d: "done", e: "error", c: "cancelled", q: "paused" });
   m.cancel("p");
   assert.equal(m.get("p").status, "cancelled");
   m.cancel("d"); // finished downloads stay as they are
   assert.equal(m.get("d").status, "done");
   m.clearFinished("done");
-  assert.deepEqual(m.list().map((d) => d.id).sort(), ["c", "e", "p"]);
+  assert.deepEqual(m.list().map((d) => d.id).sort(), ["c", "e", "p", "q"]);
   m.clearFinished("failed");
-  assert.deepEqual(m.list(), []);
+  assert.deepEqual(m.list().map((d) => d.id), ["q"]);
+});
+
+test("clear without a status takes everything that ended off the list", (t) => {
+  const { m } = manager(t, { saved: ["done", "error", "cancelled", "paused", "queued"].map((status) => row(status, { status })) });
+  assert.equal(m.clearFinished(null), 3);
+  assert.deepEqual(statuses(m), { paused: "paused", queued: "queued" });
 });
 
 // ----------------------------------------------------------------- queue order
@@ -301,13 +308,14 @@ test("move ignores files that are not waiting", (t) => {
 
 test("a resumed file joins the end of the line, and so does a new one", async (t) => {
   const ids = ["q1", "q2", "q3"];
-  const srv = await fileServer(t, { ...filesFor(ids), "/new.bin": { body: randomBytes(2048) } });
+  const srv = await fileServer(t, { ...filesFor(ids, { hold: true }), "/new.bin": { body: randomBytes(2048) } });
   const rows = rowsFor(srv.base, ids);
   rows[0].status = "paused";
   const { m } = manager(t, { saved: rows, settings: { maxActive: 1 } });
   const saved = savedNames(m, 4);
   m.resume("q1");
   await m.addFile({ url: `${srv.base}/new.bin` });
+  for (const id of ids) srv.release(at(id)); // they waited, so the new file joined a line that was still there
   assert.deepEqual(await saved, ["q2.bin", "q3.bin", "q1.bin", "new.bin"]);
 });
 
