@@ -8,7 +8,7 @@ const { Manager } = require("../src/main/manager");
 const { fileServer, randomBytes, tempDir } = require("./helpers");
 
 test("classify keeps links to files and sorts them by type", () => {
-  assert.deepEqual(classify("https://example.com/dl/Setup%20v2.EXE#top"), { url: "https://example.com/dl/Setup%20v2.EXE", name: "Setup v2.EXE", ext: "exe", type: "program" });
+  assert.deepEqual(classify("https://example.com/dl/Setup%20v2.EXE#top"), { url: "https://example.com/dl/Setup%20v2.EXE", name: "Setup v2.EXE", ext: "exe", type: "program", host: "example.com" });
   assert.equal(classify("https://example.com/a/book.pdf?x=1").type, "document");
   assert.equal(classify("https://example.com/a/b.torrent").type, "other");
   for (const url of ["https://example.com/", "https://example.com/about.html", "https://example.com/index.php?f=a.zip", "https://example.com/v1.2", "mailto:a@b.c", "javascript:void(0)", "nope"]) {
