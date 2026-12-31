@@ -173,7 +173,7 @@ window.trimmer = ({ duration, storyboard, onChange, screen = null }) => {
     const handle = e.target.closest(".trim-handle");
     const t = timeAt(e.clientX);
     if (handle) drag = { side: handle.dataset.side, grab: t - (handle.dataset.side === "start" ? start : end) };
-    else if (e.target === sel) drag = { side: "both", grab: t - start, length: end - start };
+    else if (e.target === sel && end - start < max) drag = { side: "both", grab: t - start, length: end - start }; // the whole video has no room to move
     else {
       drag = { side: Math.abs(t - start) < Math.abs(t - end) ? "start" : "end", grab: 0 };
       move(drag.side, t);
