@@ -32,7 +32,7 @@
     <div class="wrap topbar-inner">
       <a class="brand" href="#top" aria-label="Downy home">
         <img class="brand-icon" src="assets/icon.png" alt="" width="24" height="24">
-        <span class="brand-name">Downy</span>
+        <span>Downy</span>
       </a>
 
       <nav class="nav" aria-label="Primary">
@@ -114,7 +114,7 @@
               <div class="app-tabs" id="heroTabs" role="tablist" aria-label="Simulated queue views">
                 <button type="button" class="app-tab" role="tab" aria-selected="true" data-sim-preset="iso">
                   <span>Active</span>
-                  <span class="tab-n live" id="heroTabCount">1</span>
+                  <span class="tab-n">1</span>
                 </button>
                 <button type="button" class="app-tab" role="tab" aria-selected="false" data-sim-preset="video">
                   <span>Video</span>
@@ -133,7 +133,7 @@
             <div class="app-body">
               <div class="app-status" id="heroStatus" data-state="running">
                 <div class="app-status-top">
-                  <div class="app-status-meta">
+                  <div>
                     <p class="app-status-line">
                       <i class="status-pulse" aria-hidden="true"></i>
                       <span id="heroStateText">Downloading across 8 connections</span>
@@ -160,7 +160,7 @@
                   </div>
                 </div>
 
-                <div class="segbar segbar-hero" id="heroSegbar" role="progressbar" aria-label="Segmented download progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></div>
+                <div class="segbar" id="heroSegbar" role="progressbar" aria-label="Segmented download progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></div>
 
                 <div class="app-legend mono">
                   <span id="heroLegendLeft">8 active segments</span>
@@ -207,37 +207,35 @@
           </p>
         </div>
 
-        <div class="engine-stage">
-          <div class="engine-controls" role="group" aria-label="Engine demonstration scenarios">
-            <button type="button" class="ctrl-btn" id="engModeSteal" aria-pressed="true">8 lanes with work stealing</button>
-            <button type="button" class="ctrl-btn" id="engModeSingle" aria-pressed="false">Single connection</button>
-            <button type="button" class="ctrl-btn" id="engTriggerRetry">Simulate 429 retry</button>
-            <button type="button" class="ctrl-btn" id="engTriggerCrash">Simulate restart resume</button>
+        <div class="engine-controls" role="group" aria-label="Engine demonstration scenarios">
+          <button type="button" class="ctrl-btn" id="engModeSteal" aria-pressed="true">8 lanes with work stealing</button>
+          <button type="button" class="ctrl-btn" id="engModeSingle" aria-pressed="false">Single connection</button>
+          <button type="button" class="ctrl-btn" id="engTriggerRetry">Simulate 429 retry</button>
+          <button type="button" class="ctrl-btn" id="engTriggerCrash">Simulate restart resume</button>
+        </div>
+
+        <div class="engine-panel">
+          <div class="engine-bar-head">
+            <span class="engine-bar-title">File offset map (0 MB to 800 MB) <span class="sim-disclosure">Interactive simulation</span></span>
+            <span class="engine-status" id="engBanner">Checkpoint written every 1s</span>
           </div>
 
-          <div class="engine-panel">
-            <div class="engine-bar-head">
-              <span class="engine-bar-title">File offset map (0 MB to 800 MB) <span class="sim-disclosure">Interactive simulation</span></span>
-              <span class="engine-status" id="engBanner">Checkpoint written every 1s</span>
+          <div class="segbar segbar-large" id="engineSegbar" aria-label="Detailed file byte map"></div>
+
+          <div class="lane-grid" id="engineLanes"></div>
+
+          <div class="engine-notes">
+            <div class="engine-note">
+              <h3>10 MB Range requests</h3>
+              <p>Each worker fetches up to 10 MB per Range request and writes straight to its byte offset inside the pre-allocated part file.</p>
             </div>
-
-            <div class="segbar segbar-large" id="engineSegbar" aria-label="Detailed file byte map"></div>
-
-            <div class="lane-grid" id="engineLanes"></div>
-
-            <div class="engine-notes">
-              <div class="engine-note">
-                <h3>10 MB Range requests</h3>
-                <p>Each worker fetches up to 10 MB per Range request and writes straight to its byte offset inside the pre-allocated part file.</p>
-              </div>
-              <div class="engine-note">
-                <h3>Backoff and fresh links</h3>
-                <p>HTTP 429 and 5xx errors retry up to 8 times with doubling waits up to 15 s. Expired links (403 or 410) request a fresh URL and resume at the exact offset.</p>
-              </div>
-              <div class="engine-note">
-                <h3>1-second disk checkpoints</h3>
-                <p>Start, end, and current offsets flush to disk every second so a crash, pause, or Windows reboot picks up right where it stopped.</p>
-              </div>
+            <div class="engine-note">
+              <h3>Backoff and fresh links</h3>
+              <p>HTTP 429 and 5xx errors retry up to 8 times with doubling waits up to 15 s. Expired links (403 or 410) request a fresh URL and resume at the exact offset.</p>
+            </div>
+            <div class="engine-note">
+              <h3>1-second disk checkpoints</h3>
+              <p>Start, end, and current offsets flush to disk every second so a crash, pause, or Windows reboot picks up right where it stopped.</p>
             </div>
           </div>
         </div>
@@ -253,202 +251,196 @@
           </p>
         </div>
 
-        <div class="workbench">
-          <div class="wb-tabs" id="wbTabs" role="tablist" aria-label="Feature demonstrations">
-            <button type="button" class="wb-tab" role="tab" id="tab-trim" aria-controls="panel-trim" aria-selected="true" data-wb="trim">
-              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="m16 13 5.22 3.48a.5.5 0 0 0 .78-.42V7.87a.5.5 0 0 0-.75-.43L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/>
-              </svg>
-              <span>Video trim &amp; subtitles</span>
-            </button>
-            <button type="button" class="wb-tab" role="tab" id="tab-zip" aria-controls="panel-zip" aria-selected="false" data-wb="zip">
-              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>
-              </svg>
-              <span>Selective ZIP</span>
-            </button>
-            <button type="button" class="wb-tab" role="tab" id="tab-chrome" aria-controls="panel-chrome" aria-selected="false" data-wb="chrome">
-              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="4"/><line x1="21.17" x2="12" y1="8" y2="8"/><line x1="3.95" x2="8.54" y1="6.06" y2="14"/><line x1="10.88" x2="15.46" y1="21.94" y2="15.99"/>
-              </svg>
-              <span>Chrome handover &amp; sorting</span>
-            </button>
+        <div class="wb-tabs" id="wbTabs" role="tablist" aria-label="Feature demonstrations">
+          <button type="button" class="wb-tab" role="tab" id="tab-trim" aria-controls="panel-trim" aria-selected="true" data-wb="trim">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m16 13 5.22 3.48a.5.5 0 0 0 .78-.42V7.87a.5.5 0 0 0-.75-.43L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/>
+            </svg>
+            <span>Video trim &amp; subtitles</span>
+          </button>
+          <button type="button" class="wb-tab" role="tab" id="tab-zip" aria-controls="panel-zip" aria-selected="false" data-wb="zip">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>
+            </svg>
+            <span>Selective ZIP</span>
+          </button>
+          <button type="button" class="wb-tab" role="tab" id="tab-chrome" aria-controls="panel-chrome" aria-selected="false" data-wb="chrome">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="4"/><line x1="21.17" x2="12" y1="8" y2="8"/><line x1="3.95" x2="8.54" y1="6.06" y2="14"/><line x1="10.88" x2="15.46" y1="21.94" y2="15.99"/>
+            </svg>
+            <span>Chrome handover &amp; sorting</span>
+          </button>
+        </div>
+
+        <div class="wb-panel" id="panel-trim" role="tabpanel" aria-labelledby="tab-trim">
+          <div class="wb-split">
+            <div class="wb-prose">
+              <h3>Trim on the filmstrip, fetch only those fragments</h3>
+              <p>
+                Click Trim in the confirm window or format picker to scrub YouTube's storyboard filmstrip. Downy reads the stream index at the head of the file, fetches only the byte ranges covering your selection, and trims with <code class="mono">ffmpeg</code> without re-encoding.
+              </p>
+              <p>
+                Pick subtitle languages once and Downy remembers them, embedding soft tracks inside the MP4 or saving matching <code class="mono">.srt</code> files beside it—automatically cut to match your clip.
+              </p>
+
+              <div class="trim-sub-toggle" role="group" aria-label="Subtitle output mode">
+                <button type="button" class="cap-chip" data-sub-mode="embed" aria-pressed="true">Embed soft track</button>
+                <button type="button" class="cap-chip" data-sub-mode="srt" aria-pressed="false">Save .srt beside video</button>
+              </div>
+            </div>
+
+            <div class="wb-demo">
+              <div class="trim-screen">
+                <canvas id="trimCanvas" width="480" height="220" aria-hidden="true"></canvas>
+                <span class="trim-timecode mono" id="trimTimecode">01:10 to 03:20</span>
+                <span class="trim-sub-badge" id="trimSubBadge">EN soft subtitle embedded</span>
+              </div>
+
+              <div class="filmstrip-wrap">
+                <div class="filmstrip" id="filmstrip">
+                  <div class="filmstrip-track">
+                    <div class="filmstrip-frames" aria-hidden="true">
+                      <span></span><span></span><span></span><span></span>
+                      <span></span><span></span><span></span><span></span>
+                    </div>
+                    <div class="filmstrip-shade filmstrip-shade-l" id="trimShadeL"></div>
+                    <div class="filmstrip-shade filmstrip-shade-r" id="trimShadeR"></div>
+                  </div>
+                  <div class="filmstrip-window" id="trimWindow">
+                    <button type="button" class="trim-handle trim-handle-l" id="trimHandleL" role="slider" aria-label="Clip start time" aria-valuemin="0" aria-valuemax="600" aria-valuenow="70"></button>
+                    <button type="button" class="trim-handle trim-handle-r" id="trimHandleR" role="slider" aria-label="Clip end time" aria-valuemin="0" aria-valuemax="600" aria-valuenow="200"></button>
+                  </div>
+                </div>
+                <p class="trim-hint">Drag either handle or focus one and use Arrow keys (Shift for 10 s). Interactive simulation.</p>
+              </div>
+
+              <div class="demo-readout">
+                <div>
+                  <span class="readout-label">Output file</span>
+                  <span class="readout-val mono" id="trimFilename">Studio_Session_Live (1080p, 1m10s-3m20s).mp4</span>
+                </div>
+                <div>
+                  <span class="readout-label">Range bytes fetched</span>
+                  <span class="readout-val mono" id="trimBytes">67.6 MB of 312.0 MB (21.7%)</span>
+                </div>
+              </div>
+            </div>
           </div>
+        </div>
 
-          <div class="wb-panels">
-            <div class="wb-panel" id="panel-trim" role="tabpanel" aria-labelledby="tab-trim">
-              <div class="wb-split">
-                <div class="wb-prose">
-                  <h3>Trim on the filmstrip, fetch only those fragments</h3>
-                  <p>
-                    Click Trim in the confirm window or format picker to scrub YouTube's storyboard filmstrip. Downy reads the stream index at the head of the file, fetches only the byte ranges covering your selection, and trims with <code class="mono">ffmpeg</code> without re-encoding.
-                  </p>
-                  <p>
-                    Pick subtitle languages once and Downy remembers them, embedding soft tracks inside the MP4 or saving matching <code class="mono">.srt</code> files beside it—automatically cut to match your clip.
-                  </p>
+        <div class="wb-panel" id="panel-zip" role="tabpanel" aria-labelledby="tab-zip" hidden>
+          <div class="wb-split">
+            <div class="wb-prose">
+              <h3>Unpack two files from a multi-gigabyte ZIP over HTTP</h3>
+              <p>
+                When a server supports Range requests, Downy reads the ZIP central directory from the very end of the remote file and displays its contents as a tree.
+              </p>
+              <p>
+                It downloads only the byte ranges of the entries you tick, verifies every unpacked file's size and CRC32, and blocks path traversal or reserved Windows device names.
+              </p>
+            </div>
 
-                  <div class="trim-sub-toggle" role="group" aria-label="Subtitle output mode">
-                    <button type="button" class="cap-chip" data-sub-mode="embed" aria-pressed="true">Embed soft track</button>
-                    <button type="button" class="cap-chip" data-sub-mode="srt" aria-pressed="false">Save .srt beside video</button>
-                  </div>
+            <div class="wb-demo">
+              <div class="zip-head">
+                <span class="mono">sdk-bundle-win64.zip</span>
+                <span class="mono zip-total" id="zipTotalLabel">1.82 GB archive (illustrative)</span>
+              </div>
+
+              <ul class="zip-tree">
+                <li>
+                  <label class="zip-entry">
+                    <input type="checkbox" data-zip-idx="0" checked>
+                    <span class="zip-path mono">bin/render-tool.exe</span>
+                    <span class="zip-size mono">24.8 MB</span>
+                  </label>
+                </li>
+                <li>
+                  <label class="zip-entry">
+                    <input type="checkbox" data-zip-idx="1" checked>
+                    <span class="zip-path mono">docs/changelog.md</span>
+                    <span class="zip-size mono">0.4 MB</span>
+                  </label>
+                </li>
+                <li>
+                  <label class="zip-entry">
+                    <input type="checkbox" data-zip-idx="2">
+                    <span class="zip-path mono">symbols/debug-pdb-pack.bin</span>
+                    <span class="zip-size mono">1.12 GB</span>
+                  </label>
+                </li>
+                <li>
+                  <label class="zip-entry">
+                    <input type="checkbox" data-zip-idx="3">
+                    <span class="zip-path mono">samples/raw-4k-footage.mov</span>
+                    <span class="zip-size mono">584.0 MB</span>
+                  </label>
+                </li>
+                <li>
+                  <label class="zip-entry">
+                    <input type="checkbox" data-zip-idx="4">
+                    <span class="zip-path mono">locales/language-packs.dat</span>
+                    <span class="zip-size mono">110.8 MB</span>
+                  </label>
+                </li>
+              </ul>
+
+              <div class="zip-map-wrap">
+                <div class="zip-map-head mono">
+                  <span>Remote archive byte map</span>
+                  <span id="zipCrcStatus">CRC32 checked on unpack</span>
                 </div>
+                <div class="zip-map" id="zipMap" aria-hidden="true"></div>
+              </div>
 
-                <div class="wb-demo trim-demo">
-                  <div class="trim-preview">
-                    <div class="trim-screen" id="trimScreen">
-                      <canvas id="trimCanvas" width="480" height="220" aria-hidden="true"></canvas>
-                      <span class="trim-timecode mono" id="trimTimecode">01:10 to 03:20</span>
-                      <span class="trim-sub-badge" id="trimSubBadge">EN soft subtitle embedded</span>
-                    </div>
-                  </div>
-
-                  <div class="filmstrip-wrap">
-                    <div class="filmstrip" id="filmstrip">
-                      <div class="filmstrip-track">
-                        <div class="filmstrip-frames" aria-hidden="true">
-                          <span></span><span></span><span></span><span></span>
-                          <span></span><span></span><span></span><span></span>
-                        </div>
-                        <div class="filmstrip-shade filmstrip-shade-l" id="trimShadeL"></div>
-                        <div class="filmstrip-shade filmstrip-shade-r" id="trimShadeR"></div>
-                      </div>
-                      <div class="filmstrip-window" id="trimWindow">
-                        <button type="button" class="trim-handle trim-handle-l" id="trimHandleL" role="slider" aria-label="Clip start time" aria-valuemin="0" aria-valuemax="600" aria-valuenow="70"></button>
-                        <button type="button" class="trim-handle trim-handle-r" id="trimHandleR" role="slider" aria-label="Clip end time" aria-valuemin="0" aria-valuemax="600" aria-valuenow="200"></button>
-                      </div>
-                    </div>
-                    <p class="trim-hint">Drag either handle or focus one and use Arrow keys (Shift for 10 s). Interactive simulation.</p>
-                  </div>
-
-                  <div class="demo-readout">
-                    <div>
-                      <span class="readout-label">Output file</span>
-                      <span class="readout-val mono" id="trimFilename">Studio_Session_Live (1080p, 1m10s-3m20s).mp4</span>
-                    </div>
-                    <div>
-                      <span class="readout-label">Range bytes fetched</span>
-                      <span class="readout-val mono" id="trimBytes">67.6 MB of 312.0 MB (21.7%)</span>
-                    </div>
-                  </div>
+              <div class="demo-readout">
+                <div>
+                  <span class="readout-label">Transfer size</span>
+                  <span class="readout-val mono" id="zipTransfer">25.2 MB of 1.82 GB (1.4%)</span>
+                </div>
+                <div>
+                  <span class="readout-label">Destination</span>
+                  <span class="readout-val mono" id="zipDest">Downloads\sdk-bundle-win64\</span>
                 </div>
               </div>
             </div>
+          </div>
+        </div>
 
-            <div class="wb-panel" id="panel-zip" role="tabpanel" aria-labelledby="tab-zip" hidden>
-              <div class="wb-split">
-                <div class="wb-prose">
-                  <h3>Unpack two files from a multi-gigabyte ZIP over HTTP</h3>
-                  <p>
-                    When a server supports Range requests, Downy reads the ZIP central directory from the very end of the remote file and displays its contents as a tree.
-                  </p>
-                  <p>
-                    It downloads only the byte ranges of the entries you tick, verifies every unpacked file's size and CRC32, and blocks path traversal or reserved Windows device names.
-                  </p>
-                </div>
-
-                <div class="wb-demo zip-demo">
-                  <div class="zip-head">
-                    <span class="mono">sdk-bundle-win64.zip</span>
-                    <span class="mono zip-total" id="zipTotalLabel">1.82 GB archive (illustrative)</span>
-                  </div>
-
-                  <ul class="zip-tree" id="zipTree">
-                    <li>
-                      <label class="zip-entry">
-                        <input type="checkbox" data-zip-idx="0" checked>
-                        <span class="zip-path mono">bin/render-tool.exe</span>
-                        <span class="zip-size mono">24.8 MB</span>
-                      </label>
-                    </li>
-                    <li>
-                      <label class="zip-entry">
-                        <input type="checkbox" data-zip-idx="1" checked>
-                        <span class="zip-path mono">docs/changelog.md</span>
-                        <span class="zip-size mono">0.4 MB</span>
-                      </label>
-                    </li>
-                    <li>
-                      <label class="zip-entry">
-                        <input type="checkbox" data-zip-idx="2">
-                        <span class="zip-path mono">symbols/debug-pdb-pack.bin</span>
-                        <span class="zip-size mono">1.12 GB</span>
-                      </label>
-                    </li>
-                    <li>
-                      <label class="zip-entry">
-                        <input type="checkbox" data-zip-idx="3">
-                        <span class="zip-path mono">samples/raw-4k-footage.mov</span>
-                        <span class="zip-size mono">584.0 MB</span>
-                      </label>
-                    </li>
-                    <li>
-                      <label class="zip-entry">
-                        <input type="checkbox" data-zip-idx="4">
-                        <span class="zip-path mono">locales/language-packs.dat</span>
-                        <span class="zip-size mono">110.8 MB</span>
-                      </label>
-                    </li>
-                  </ul>
-
-                  <div class="zip-map-wrap">
-                    <div class="zip-map-head mono">
-                      <span>Remote archive byte map</span>
-                      <span id="zipCrcStatus">CRC32 checked on unpack</span>
-                    </div>
-                    <div class="zip-map" id="zipMap" aria-hidden="true"></div>
-                  </div>
-
-                  <div class="demo-readout">
-                    <div>
-                      <span class="readout-label">Transfer size</span>
-                      <span class="readout-val mono" id="zipTransfer">25.2 MB of 1.82 GB (1.4%)</span>
-                    </div>
-                    <div>
-                      <span class="readout-label">Destination</span>
-                      <span class="readout-val mono" id="zipDest">Downloads\sdk-bundle-win64\</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
+        <div class="wb-panel" id="panel-chrome" role="tabpanel" aria-labelledby="tab-chrome" hidden>
+          <div class="wb-split">
+            <div class="wb-prose">
+              <h3>Seamless Chrome takeover, playlists, and clean folders</h3>
+              <p>
+                The bundled extension hands Chrome downloads of any size over to Downy with the page's cookies and referrer—including incognito when enabled, without writing incognito history to disk. Links that only work inside Chrome (<code class="mono">blob:</code>, <code class="mono">data:</code>, POST, or bot-gated files) finish in Chrome and land straight in Finished.
+              </p>
+              <p>
+                Hovering over a video on YouTube, Vimeo, Reddit, X, or any <code class="mono">yt-dlp</code>-supported site reveals a "Download this video" menu. Paste a full playlist, a channel tab, or drop a <code class="mono">.txt</code> file of mixed links to batch them cleanly.
+              </p>
             </div>
 
-            <div class="wb-panel" id="panel-chrome" role="tabpanel" aria-labelledby="tab-chrome" hidden>
-              <div class="wb-split">
-                <div class="wb-prose">
-                  <h3>Seamless Chrome takeover, playlists, and clean folders</h3>
-                  <p>
-                    The bundled extension hands Chrome downloads of any size over to Downy with the page's cookies and referrer—including incognito when enabled, without writing incognito history to disk. Links that only work inside Chrome (<code class="mono">blob:</code>, <code class="mono">data:</code>, POST, or bot-gated files) finish in Chrome and land straight in Finished.
-                  </p>
-                  <p>
-                    Hovering over a video on YouTube, Vimeo, Reddit, X, or any <code class="mono">yt-dlp</code>-supported site reveals a "Download this video" menu. Paste a full playlist, a channel tab, or drop a <code class="mono">.txt</code> file of mixed links to batch them cleanly.
-                  </p>
-                </div>
+            <div class="wb-demo">
+              <div class="sort-picks" role="group" aria-label="Sample download source">
+                <button type="button" class="cap-chip" data-sort="chrome" aria-pressed="true">Chrome file</button>
+                <button type="button" class="cap-chip" data-sort="yt1080" aria-pressed="false">YouTube 1080p</button>
+                <button type="button" class="cap-chip" data-sort="ytmp3" aria-pressed="false">YouTube MP3</button>
+                <button type="button" class="cap-chip" data-sort="playlist" aria-pressed="false">Playlist batch</button>
+                <button type="button" class="cap-chip" data-sort="vimeo" aria-pressed="false">Other video site</button>
+              </div>
 
-                <div class="wb-demo sort-demo">
-                  <div class="sort-picks" role="group" aria-label="Sample download source">
-                    <button type="button" class="cap-chip" data-sort="chrome" aria-pressed="true">Chrome file</button>
-                    <button type="button" class="cap-chip" data-sort="yt1080" aria-pressed="false">YouTube 1080p</button>
-                    <button type="button" class="cap-chip" data-sort="ytmp3" aria-pressed="false">YouTube MP3</button>
-                    <button type="button" class="cap-chip" data-sort="playlist" aria-pressed="false">Playlist batch</button>
-                    <button type="button" class="cap-chip" data-sort="vimeo" aria-pressed="false">Other video site</button>
-                  </div>
+              <div class="folder-tree mono" aria-live="polite">
+                <div class="ft-row ft-root">Downy\</div>
+                <div class="ft-row" data-tree-key="chrome">  Downloads\ <span class="ft-note">Chrome &amp; pasted files</span></div>
+                <div class="ft-row ft-group">  YouTube\</div>
+                <div class="ft-row" data-tree-key="ytmp3">    MP3\  M4A\ <span class="ft-note">Audio extractions</span></div>
+                <div class="ft-row" data-tree-key="yt1080">    1080p\  2160p\ <span class="ft-note">Sorted by resolution</span></div>
+                <div class="ft-row" data-tree-key="playlist">    720p\&lt;playlist name&gt;\ <span class="ft-note">Sequential playlist folder</span></div>
+                <div class="ft-row" data-tree-key="vimeo">  Videos\1080p\ <span class="ft-note">Vimeo, Reddit, X &amp; more</span></div>
+              </div>
 
-                  <div class="folder-tree mono" id="folderTree" aria-live="polite">
-                    <div class="ft-row ft-root">Downy\</div>
-                    <div class="ft-row" data-tree-key="chrome">  Downloads\ <span class="ft-note">Chrome &amp; pasted files</span></div>
-                    <div class="ft-row ft-group">  YouTube\</div>
-                    <div class="ft-row" data-tree-key="ytmp3">    MP3\  M4A\ <span class="ft-note">Audio extractions</span></div>
-                    <div class="ft-row" data-tree-key="yt1080">    1080p\  2160p\ <span class="ft-note">Sorted by resolution</span></div>
-                    <div class="ft-row" data-tree-key="playlist">    720p\&lt;playlist name&gt;\ <span class="ft-note">Sequential playlist folder</span></div>
-                    <div class="ft-row" data-tree-key="vimeo">  Videos\1080p\ <span class="ft-note">Vimeo, Reddit, X &amp; more</span></div>
-                  </div>
-
-                  <div class="demo-readout">
-                    <div>
-                      <span class="readout-label">How Downy handles it (interactive example)</span>
-                      <span class="readout-val" id="sortExplain">Hands over from Chrome with page cookies and referrer via 127.0.0.1:9614 using a local token.</span>
-                    </div>
-                  </div>
+              <div class="demo-readout">
+                <div>
+                  <span class="readout-label">How Downy handles it (interactive example)</span>
+                  <span class="readout-val" id="sortExplain">Hands over from Chrome with page cookies and referrer via 127.0.0.1:9614 using a local token.</span>
                 </div>
               </div>
             </div>
@@ -552,9 +544,9 @@
         </div>
 
         <div class="setup-grid">
-          <ol class="setup-steps" id="setupSteps">
+          <ol class="setup-steps">
             <li>
-              <button type="button" class="step-btn" data-step="0" aria-current="step">
+              <button type="button" class="step-btn" aria-current="step">
                 <span class="step-num mono">1</span>
                 <span class="step-body">
                   <strong>Download the Windows installer</strong>
@@ -563,7 +555,7 @@
               </button>
             </li>
             <li>
-              <button type="button" class="step-btn" data-step="1">
+              <button type="button" class="step-btn">
                 <span class="step-num mono">2</span>
                 <span class="step-body">
                   <strong>Run the installer</strong>
@@ -572,7 +564,7 @@
               </button>
             </li>
             <li>
-              <button type="button" class="step-btn" data-step="2">
+              <button type="button" class="step-btn">
                 <span class="step-num mono">3</span>
                 <span class="step-body">
                   <strong>Pick a folder and install tools</strong>
@@ -581,7 +573,7 @@
               </button>
             </li>
             <li>
-              <button type="button" class="step-btn" data-step="3">
+              <button type="button" class="step-btn">
                 <span class="step-num mono">4</span>
                 <span class="step-body">
                   <strong>Open Chrome extensions</strong>
@@ -590,7 +582,7 @@
               </button>
             </li>
             <li>
-              <button type="button" class="step-btn" data-step="4">
+              <button type="button" class="step-btn">
                 <span class="step-num mono">5</span>
                 <span class="step-body">
                   <strong>Load the bundled extension</strong>
@@ -599,7 +591,7 @@
               </button>
             </li>
             <li>
-              <button type="button" class="step-btn" data-step="5">
+              <button type="button" class="step-btn">
                 <span class="step-num mono">6</span>
                 <span class="step-body">
                   <strong>Confirm the green connection</strong>
@@ -608,7 +600,7 @@
               </button>
             </li>
             <li>
-              <button type="button" class="step-btn" data-step="6">
+              <button type="button" class="step-btn">
                 <span class="step-num mono">7</span>
                 <span class="step-body">
                   <strong>Download straight from any video</strong>
