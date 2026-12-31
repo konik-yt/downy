@@ -2698,14 +2698,14 @@ function wire() {
       openTab(TABS[e.key - 1].id);
       return;
     }
-    if (e.key !== "Escape") return;
+    if (e.key !== "Escape" || document.querySelector("dialog[open]")) return;
     if (state.picker) {
       if (e.target === $("search")) e.preventDefault();
       closePicker();
-    } else if (state.select && !document.querySelector("dialog[open]")) {
+    } else if (state.select) {
       if (e.target === $("search")) e.preventDefault();
       endSelect();
-    } else if (state.tab !== "downloads" && !document.querySelector("dialog[open]")) {
+    } else if (state.tab !== "downloads") {
       if (state.query) {
         e.preventDefault();
         clearSearch(document.activeElement === $("search"));
