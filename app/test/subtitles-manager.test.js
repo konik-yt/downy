@@ -99,8 +99,11 @@ function setup(t, infoFn, extraSettings = {}) {
 let media;
 if (HAS_FFMPEG) {
   const mediaDir = fs.mkdtempSync(path.join(os.tmpdir(), "downy-sub-media-"));
-  media = makeMedia(mediaDir);
-  test.after(() => fs.rmSync(mediaDir, { recursive: true, force: true }));
+  try {
+    media = makeMedia(mediaDir);
+  } finally {
+    fs.rmSync(mediaDir, { recursive: true, force: true });
+  }
 }
 
 function baseInfo(base, { combined = false, pcm = false, subs = {} } = {}) {
@@ -253,16 +256,15 @@ test("stale subtitle link refreshes once and failing track skips with a note whi
 });
 
 test("audio jobs never carry subtitles and preselects follow remembered languages", async (t) => {
-  const srv = await fileServer(t, {});
   const { m, settings } = setup(t, () => ({
     id: "vid",
     title: "Song",
     duration: 10,
     formats: [
-      { format_id: "v1", ext: "mp4", protocol: "https", url: `${srv.base}/v.mp4`, vcodec: "mp4v", acodec: "none", height: 720, http_headers: {} },
-      { format_id: "a1", ext: "m4a", protocol: "https", url: `${srv.base}/a.m4a`, vcodec: "none", acodec: "mp4a", abr: 128, http_headers: {} },
+      { format_id: "v1", ext: "mp4", protocol: "https", url: "https://video.test/v.mp4", vcodec: "mp4v", acodec: "none", height: 720, http_headers: {} },
+      { format_id: "a1", ext: "m4a", protocol: "https", url: "https://video.test/a.m4a", vcodec: "none", acodec: "mp4a", abr: 128, http_headers: {} },
     ],
-    subtitles: { en: [{ ext: "srt", name: "English", url: `${srv.base}/en.srt` }] },
+    subtitles: { en: [{ ext: "srt", name: "English", url: "https://video.test/en.srt" }] },
   }));
 
   settings.set({ subtitleLangs: ["en"] });

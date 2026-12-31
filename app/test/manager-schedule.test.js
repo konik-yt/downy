@@ -5,9 +5,9 @@ const { once } = require("events");
 const { fileServer, randomBytes } = require("./helpers");
 const { manager, savedRows, rowsFor, filesFor, at, statuses, askedFor, settle, savedNames, until } = require("./manager-helpers");
 
-// Saved downloads that wait for the schedule, in the order of their ids unless `extra` says otherwise.
-const scheduledRows = (base, ids, extra = {}) =>
-  rowsFor(base, ids, { status: "scheduled", onSchedule: true, ...extra }).map((r, k) => ({ order: k + 1, ...r }));
+// Saved downloads that wait for the schedule, in the order of their ids.
+const scheduledRows = (base, ids) =>
+  rowsFor(base, ids, { status: "scheduled", onSchedule: true }).map((r, k) => ({ ...r, order: k + 1 }));
 
 const view = (m, id) => m.list().find((d) => d.id === id);
 

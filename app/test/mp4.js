@@ -45,12 +45,10 @@ function fragmentedMp4({ frags, version = 0, timescale = 1000, ept = 0, first = 
   const index = sidx({ version, timescale, ept, first, refs: frags }, { big });
   const list = [];
   let offset = ftyp.length + moovBox.length + index.length + first;
-  let ticks = ept;
   const pieces = frags.map((f) => {
     const body = crypto.randomBytes(f.size);
-    list.push({ offset, size: f.size, start: ticks / timescale, end: (ticks + f.duration) / timescale });
+    list.push({ offset, size: f.size });
     offset += f.size;
-    ticks += f.duration;
     return body;
   });
   const file = Buffer.concat([ftyp, moovBox, index, Buffer.alloc(first), ...pieces]);
