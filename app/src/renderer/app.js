@@ -38,9 +38,9 @@ const FAILED = new Set(["error", "cancelled"]);
 const PICKABLE = new Set(["queued", "paused", "error"]);
 const isActive = (d) => LIVE.has(d.status) || d.status === "queued" || d.status === "paused" || d.status === "scheduled";
 const TABS = [
-  { id: "downloads", label: "Downloads", tone: "live", test: isActive },
-  { id: "done", label: "Finished", tone: "", test: (d) => d.status === "done" },
-  { id: "failed", label: "Failed", tone: "bad", test: (d) => FAILED.has(d.status) },
+  { id: "downloads", label: "Downloads", tone: "live" },
+  { id: "done", label: "Finished", tone: "" },
+  { id: "failed", label: "Failed", tone: "bad" },
 ];
 
 // ---------------------------------------------------------------- helpers
@@ -124,12 +124,10 @@ function makeTabs() {
 
 function renderTabs(snap) {
   const bar = $("tabs");
-  const counts = snap
-    ? { downloads: snap.activeCount, done: snap.done.length, failed: snap.failed.length }
-    : null;
+  const counts = { downloads: snap.activeCount, done: snap.done.length, failed: snap.failed.length };
   for (const b of bar.querySelectorAll(".tab")) {
     const t = TABS.find((x) => x.id === b.dataset.tab);
-    const n = counts ? counts[t.id] : state.downloads.filter(t.test).length;
+    const n = counts[t.id];
     const count = b.lastChild;
     roll(count, n ? String(n) : "");
     count.className = "n" + (n && t.tone ? " " + t.tone : "");
@@ -702,8 +700,7 @@ function trackSpeed() {
 // free up. A file with no known size stops the estimate there. A batch keeps to one slot,
 // so its files queue up behind each other there.
 function estimate(snap) {
-  const live = snap ? snap.live : state.downloads.filter((d) => LIVE.has(d.status));
-  const running = snap ? snap.running : live.filter((d) => d.status === "downloading");
+  const { live, running } = snap;
   const starts = new Map();
   const batches = new Map(); // batch id -> seconds until its last file is done
   if (!state.speed || !running.length) return { starts, batches, done: null };
@@ -716,8 +713,7 @@ function estimate(snap) {
   live.forEach((d, k) => serial(d) && slotOf.set(d.batch, k));
   const until = (id, s) => batches.set(id, Math.max(batches.get(id) ?? 0, s));
   const earliest = () => free.reduce((best, t, k) => (t < free[best] ? k : best), 0);
-  const queued = (snap ? [...snap.queued] : state.downloads.filter((x) => x.status === "queued"))
-    .sort((a, b) => (a.batch && a.batch === b.batch ? a.batchIndex - b.batchIndex : byOrder(a, b)));
+  const queued = [...snap.queued].sort((a, b) => (a.batch && a.batch === b.batch ? a.batchIndex - b.batchIndex : byOrder(a, b)));
   for (const d of queued) {
     const k = serial(d) && slotOf.has(d.batch) ? slotOf.get(d.batch) : earliest();
     if (!isFinite(free[k])) {
@@ -1116,10 +1112,6 @@ function render() {
       break;
     }
     let s = state.secs.get(g.id);
-    if (s && !!s.batch !== !!g.batch) {
-      s.el.remove();
-      s = null;
-    }
     if (!s) {
       s = makeSection(g);
       state.secs.set(g.id, s);
@@ -1168,7 +1160,7 @@ function render() {
   empty.hidden = gs.length > 0 || view === "idle";
   if (!empty.hidden) {
     if (searching()) {
-      const other = state.folder ? state.downloads.filter((d) => d.status === "done" && !inFolder(d, state.folder) && found(d)).length : 0;
+      const other = state.folder ? snap.done.filter((d) => !inFolder(d, state.folder) && found(d)).length : 0;
       const msg = `Nothing matches "${state.query.trim()}".` + (other ? ` ${files(other)} in other folders do.` : "");
       // Renders come with every progress tick, so rebuild only on a change to keep focus on the buttons.
       if (empty.dataset.sig !== msg) {
@@ -1587,12 +1579,9 @@ function renderBar(r, d) {
     bar.className = "segbar";
     bar.replaceChildren();
   }
-  const showBar = ["downloading", "paused", "queued", "merging", "converting"].includes(d.status);
-  bar.hidden = !showBar;
-  if (!showBar) return;
   const post = d.status === "merging" || d.status === "converting";
   bar.classList.toggle("post", post);
-  bar.classList.toggle("paused", d.status === "paused" || d.status === "queued");
+  bar.classList.toggle("paused", d.status === "paused");
   bar.classList.toggle("wait", !!d.indeterminate);
   const segs = post ? [{ s: 0, e: 1, p: d.postProgress || 0, live: true }]
     : d.segments.length ? d.segments : [{ s: 0, e: 1, p: d.progress, live: false }];
@@ -1677,7 +1666,6 @@ function updateBatchRow(c, b, est) {
   const going = b.files.filter((d) => LIVE.has(d.status) || (d.status === "paused" && d.progress > 0));
   if (b.state !== "finished" && going.length === 1) renderBar(c, going[0]);
   else {
-    c.bar.hidden = false;
     renderStrip(c.bar, b.files);
     c.bar.setAttribute("role", "img");
     c.bar.setAttribute("aria-label", `${b.saved} of ${n} saved, ${b.failed} failed`);
@@ -2214,7 +2202,7 @@ function tabOf(d) {
 
 // Opens the tab and the section that hold a download, so a new or focused download is never hidden.
 function reveal(id) {
-  const d = state.byId.get(id) || state.downloads.find((x) => x.id === id);
+  const d = state.byId.get(id);
   if (!d) return;
   if (state.tab !== tabOf(d) || state.folder) openTab(tabOf(d));
   if (searching() && !found(d)) clearSearch();
@@ -2257,7 +2245,7 @@ const formatRateValue = (bytes, unit) => (bytes / RATE_UNITS[unit]).toFixed(2).r
 let limitTargetId = null;
 
 function openLimitDialog(id) {
-  const d = state.byId.get(id) || state.downloads.find((x) => x.id === id);
+  const d = state.byId.get(id);
   if (!d) return;
   limitTargetId = id;
   const form = $("limitForm");
@@ -2286,7 +2274,7 @@ function stopCheck() {
 }
 
 function openCheckDialog(id) {
-  const d = state.byId.get(id) || state.downloads.find((x) => x.id === id);
+  const d = state.byId.get(id);
   if (!d) return;
   stopCheck();
   checking.id = id;
@@ -2489,7 +2477,6 @@ async function installTools() {
   renderTools();
   const res = await call(downy.installTools);
   if (res) Object.assign(state, { install: res.install, tools: res.tools });
-  renderTools();
   renderSettings();
 }
 
@@ -2695,7 +2682,7 @@ function wire() {
     render();
   });
   document.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "f") {
+    if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === "f") {
       if (document.querySelector("dialog[open]")) return;
       e.preventDefault();
       if (state.tab === "downloads") openTab("done");
@@ -2704,7 +2691,7 @@ function wire() {
       input.select();
       return;
     }
-    if ((e.ctrlKey || e.metaKey) && !e.altKey && ["1", "2", "3"].includes(e.key)) {
+    if (e.ctrlKey && !e.altKey && ["1", "2", "3"].includes(e.key)) {
       if (document.querySelector("dialog[open]")) return;
       e.preventDefault();
       openTab(TABS[e.key - 1].id);
@@ -2960,11 +2947,7 @@ function wire() {
     openPlaylist(url);
   });
   downy.onGrab((listing) => openGrab(listing));
-  downy.onFocus((id) => {
-    state.folder = null;
-    render();
-    flash(id);
-  });
+  downy.onFocus((id) => flash(id));
 }
 
 // An update named a row this window never got, so it reads the whole list again.
@@ -2992,7 +2975,6 @@ async function resync() {
   renderSchedule();
   renderExtension();
   renderUpdate();
-  renderTools();
   defaultHint();
   // With nothing to run, the box waits under the heading. Pasting works anywhere in the window.
   if (!state.downloads.some(isActive)) $("url").focus();
