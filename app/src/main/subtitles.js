@@ -10,7 +10,7 @@ const CODECS = { mp4: "mov_text", mkv: "srt", webm: "webvtt" };
 
 // ISO 639-1 to ISO 639-2/T. MP4 reads the three-letter tag of a track and drops a two-letter one.
 // The old codes YouTube still uses for Hebrew, Indonesian and Yiddish are listed beside the new ones.
-const TERMINOLOGY = Object.fromEntries(`
+const TERMINOLOGY = new Map(`
   aa:aar ab:abk ae:ave af:afr ak:aka am:amh an:arg ar:ara as:asm av:ava ay:aym az:aze
   ba:bak be:bel bg:bul bi:bis bm:bam bn:ben bo:bod br:bre bs:bos
   ca:cat ce:che ch:cha co:cos cr:cre cs:ces cu:chu cv:chv cy:cym
@@ -40,7 +40,7 @@ const BIBLIOGRAPHIC = {
 // "de-AT" -> "deu" for MP4 and "ger" for MKV. The region is dropped, and an unknown language is "und".
 function langTag(lang, container) {
   const primary = String(lang || "").toLowerCase().split(/[-_]/)[0];
-  const code = /^[a-z]{3}$/.test(primary) ? primary : TERMINOLOGY[primary] || "und";
+  const code = /^[a-z]{3}$/.test(primary) ? primary : TERMINOLOGY.get(primary) || "und";
   return container === "mkv" ? BIBLIOGRAPHIC[code] || code : code;
 }
 
@@ -84,13 +84,7 @@ function tracks(info) {
   const auto = [];
   const autoCaps = info?.automatic_captions;
   if (autoCaps) {
-    let hasOriginal = false;
-    for (const key in autoCaps) {
-      if (key.endsWith("-orig")) {
-        hasOriginal = true;
-        break;
-      }
-    }
+    const hasOriginal = Object.keys(autoCaps).some((key) => key.endsWith("-orig") && pickFile(autoCaps[key]));
     for (const key in autoCaps) {
       if (hasOriginal && !key.endsWith("-orig")) continue;
       const file = pickFile(autoCaps[key]);

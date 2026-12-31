@@ -70,6 +70,11 @@ test("without an -orig key, generated tracks are the ones whose link has no tlan
   assert.deepEqual(list.map((t) => [t.id, t.key, t.name, t.auto]), [["auto:pt", "pt", "Portuguese", true]]);
 });
 
+test("an -orig key without a file Downy can fetch does not hide the plain key", () => {
+  const list = tracks({ automatic_captions: { "en-orig": [hls], en: files("English"), de: files("German", "&tlang=de") } });
+  assert.deepEqual(list.map((t) => [t.id, t.key]), [["auto:en", "en"]]);
+});
+
 test("a track without a name goes by its key", () => {
   const list = tracks({ subtitles: { xx: [{ ext: "srt", url: "https://x/a.srt" }] } });
   assert.equal(list[0].name, "xx");
@@ -155,7 +160,7 @@ test("langTag drops the region, handles the old codes, and passes three letters 
 });
 
 test("langTag says und for a language it does not know", () => {
-  for (const bad of ["xx", "", undefined, null, "x-custom", "1", "12", "123"]) assert.equal(langTag(bad, "mp4"), "und", String(bad));
+  for (const bad of ["xx", "", undefined, null, "x-custom", "1", "12", "123", "constructor"]) assert.equal(langTag(bad, "mp4"), "und", String(bad));
 });
 
 test("langTag knows every language YouTube offers subtitles in", () => {
