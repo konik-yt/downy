@@ -251,34 +251,15 @@ async function cookieHeader(url, storeId) {
 }
 
 // Downloads Chrome finishes by itself and then hands to Downy, keyed by download id.
-// Session storage outlives a sleeping service worker; the Map is for Chrome versions without it.
-const watchedMemory = new Map();
+// Session storage outlives a sleeping service worker.
 const watchKey = (id) => `watch:${id}`;
+const watch = (id, meta) => chrome.storage.session.set({ [watchKey(id)]: meta });
 
-async function watch(id, meta) {
-  if (chrome.storage.session) {
-    try {
-      await chrome.storage.session.set({ [watchKey(id)]: meta });
-      return;
-    } catch {}
-  }
-  watchedMemory.set(id, meta);
-}
-
-// Removes the download from the watched list and returns what was saved for it, or null.
+// Removes the download from the watched list and returns what was saved for it, if anything.
 async function unwatch(id) {
-  let meta = watchedMemory.get(id) || null;
-  watchedMemory.delete(id);
-  if (chrome.storage.session) {
-    try {
-      const key = watchKey(id);
-      const got = (await chrome.storage.session.get(key))[key];
-      if (got) {
-        meta = got;
-        await chrome.storage.session.remove(key);
-      }
-    } catch {}
-  }
+  const key = watchKey(id);
+  const meta = (await chrome.storage.session.get(key))[key];
+  if (meta) await chrome.storage.session.remove(key);
   return meta;
 }
 

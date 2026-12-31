@@ -420,7 +420,7 @@ test("background.js has no size cutoff and watches download changes", () => {
 // Runs background.js with a fake chrome. `downy(path, body)` answers each call to the app:
 // return data for a 200, { status, error } for an error, or "offline" to fail the fetch.
 // `log` lists every chrome.downloads call and every request to Downy, in order.
-function loadExtension({ downy = () => ({ ok: true }), bundled = null, session = true, stores = [{ id: "0" }], settings = {}, items = {} } = {}) {
+function loadExtension({ downy = () => ({ ok: true }), bundled = null, stores = [{ id: "0" }], settings = {}, items = {} } = {}) {
   const log = [];
   const listeners = {};
   const on = (name) => ({ addListener: (fn) => (listeners[name] = fn) });
@@ -455,11 +455,11 @@ function loadExtension({ downy = () => ({ ok: true }), bundled = null, session =
         set: async (obj) => Object.assign(local, obj),
         remove: async (key) => delete local[key],
       },
-      session: session ? {
+      session: {
         get: async (key) => (key in sessionData ? { [key]: sessionData[key] } : {}),
         set: async (obj) => Object.assign(sessionData, obj),
         remove: async (key) => delete sessionData[key],
-      } : undefined,
+      },
       onChanged: on("storage"),
     },
     cookies: {
@@ -717,17 +717,6 @@ test("when Downy refuses the import the file stays in Chrome's list", async () =
   assert.ok(ext.downyCalls().some((c) => c[1] === "/api/import"));
   assert.ok(!ext.log.some((e) => e[0] === "erase"));
   assert.deepEqual(plain(ext.sessionData), {}, "it is not imported twice");
-});
-
-test("without session storage the watched list lives in memory", async () => {
-  const ext = loadExtension({ session: false });
-  await ext.ctx.takeOver(item({ id: 5, url: "data:,x", finalUrl: "data:,x", filename: "x.txt", mime: "" }));
-  ext.items[5] = { id: 5, state: "complete", filename: "C:\\d\\x.txt", url: "data:,x", mime: "" };
-  await ext.ctx.handOver(5);
-  const imp = ext.downyCalls().find((c) => c[1] === "/api/import")[2];
-  assert.deepEqual(imp, { filepath: "C:\\d\\x.txt", url: "data:", filename: "x.txt", mime: "" });
-  await ext.ctx.handOver(5);
-  assert.equal(ext.downyCalls().filter((c) => c[1] === "/api/import").length, 1);
 });
 
 test("handOver prefers Chrome's final filename over the initial suggested name", async () => {
