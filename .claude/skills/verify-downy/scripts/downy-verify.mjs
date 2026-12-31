@@ -389,9 +389,11 @@ async function key(run, name, kind) {
   if (!k || !parts.every((m) => MODIFIERS[m])) throw new Error(`unknown key ${name}. Known: ${Object.keys(KEYS).join(", ")} or a letter, after ${Object.keys(MODIFIERS).join("+, ")}+`);
   const modifiers = parts.reduce((n, m) => n | MODIFIERS[m], 0);
   const closes = kind !== "main" && CLOSING_KEYS.includes(last);
+  // Ctrl+A is a shortcut, not a typed "a".
+  const text = last.length === 1 && modifiers & (MODIFIERS.Ctrl | MODIFIERS.Alt) ? undefined : k.text;
   await withPage(run, kind, async (c) => {
     const press = async () => {
-      await c.send("Input.dispatchKeyEvent", { type: "keyDown", ...k, modifiers });
+      await c.send("Input.dispatchKeyEvent", { type: "keyDown", ...k, text, modifiers });
       if (closes && c.closed()) return; // the key closed it on the way down, and mayClose finds a crash
       await c.send("Input.dispatchKeyEvent", { type: "keyUp", key: k.key, code: k.code, windowsVirtualKeyCode: k.windowsVirtualKeyCode, modifiers });
     };
