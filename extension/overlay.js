@@ -236,6 +236,7 @@
       const vid = this.video?.id;
       if (this.formatsFor === vid && this.formats) return this.renderFormats();
       this.menu.replaceChildren(el("div", "note", "Reading formats…"));
+      this.failedFor = null; // hovering doesn't ask again after an error, but a click does
       let res = await this.prefetch();
       if (res && !res.ok && res.offline && this.video?.id === vid) res = await this.launchApp();
       // The user may have moved to another video while this was loading.
