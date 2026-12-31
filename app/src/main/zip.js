@@ -9,9 +9,8 @@ const zlib = require("zlib");
 const { Readable, Transform } = require("stream");
 const { pipeline } = require("stream/promises");
 
-const SIG = { end: 0x06054b50, end64: 0x06064b50, locator64: 0x07064b50, central: 0x02014b50, local: 0x04034b50 };
+const SIG = { end64: 0x06064b50, locator64: 0x07064b50, central: 0x02014b50, local: 0x04034b50 };
 const END_SIG = Buffer.from([0x50, 0x4b, 0x05, 0x06]);
-const EMPTY_BUF = Buffer.alloc(0);
 const END_SIZE = 22;
 const MAX_COMMENT = 0xffff;
 const MAX_DIRECTORY = 64 * 1024 * 1024;
@@ -40,7 +39,6 @@ const CP437 =
   "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐" +
   "└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■ ";
 const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
-const looseUtf8 = new TextDecoder("utf-8");
 
 function isAscii(bytes) {
   for (let i = 0; i < bytes.length; i++) {
@@ -50,8 +48,8 @@ function isAscii(bytes) {
 }
 
 function decodeName(bytes, utf8) {
-  if (utf8) return Buffer.isBuffer(bytes) ? bytes.toString("utf8") : looseUtf8.decode(bytes);
-  if (isAscii(bytes)) return Buffer.isBuffer(bytes) ? bytes.toString("latin1") : strictUtf8.decode(bytes);
+  if (utf8) return bytes.toString("utf8");
+  if (isAscii(bytes)) return bytes.toString("latin1");
   try {
     return strictUtf8.decode(bytes);
   } catch {
@@ -197,11 +195,6 @@ async function fetchRange(st, start, len, signal) {
   return buf;
 }
 
-// Reads the directory of the remote archive a stream points at. The stream must have its size.
-function readDirectory(st, signal) {
-  return directoryOf((start, len) => fetchRange(st, start, len, signal), st.size);
-}
-
 // --------------------------------------------------------------- choosing
 
 // Runs of the archive to download: { offset, size }. Each entry's span runs from its local
@@ -229,7 +222,8 @@ async function readZip(draft, mime) {
   if (!isZipDraft(draft, mime) || !st.ranges || !st.size) return null;
   try {
     const stream = draft.cookies ? { ...st, headers: { ...st.headers, Cookie: draft.cookies } } : st;
-    const directory = await readDirectory(stream, AbortSignal.timeout(READ_TIMEOUT));
+    const signal = AbortSignal.timeout(READ_TIMEOUT);
+    const directory = await directoryOf((start, len) => fetchRange(stream, start, len, signal), stream.size);
     return directory.entries.filter((e) => !e.dir).length > 1 ? directory : null;
   } catch {
     return null;
@@ -338,18 +332,9 @@ async function unpack(e, run, file, signal, fh, flag = "wx") {
     const headerLen = 30 + chunk.readUInt16LE(26) + chunk.readUInt16LE(28);
     const start = at + headerLen;
     if (start + e.csize > run.size) throw new Error(`${e.name} is damaged in the archive`);
-    let raw;
-    if (!e.csize) {
-      raw = EMPTY_BUF;
-    } else if (headerLen + e.csize <= want) {
-      raw = chunk.subarray(headerLen, headerLen + e.csize);
-    } else {
-      raw = await readExact(fh, e.csize, start);
-    }
-    let out;
-    if (!e.csize) {
-      out = EMPTY_BUF;
-    } else if (e.method === DEFLATE) {
+    const raw = headerLen + e.csize <= want ? chunk.subarray(headerLen, headerLen + e.csize) : await readExact(fh, e.csize, start);
+    let out = raw;
+    if (e.csize && e.method === DEFLATE) {
       try {
         out = await inflateRawAsync(raw, Math.max(1, e.size));
       } catch (err) {
@@ -358,8 +343,6 @@ async function unpack(e, run, file, signal, fh, flag = "wx") {
         }
         throw err;
       }
-    } else {
-      out = raw;
     }
     if (out.length > e.size) throw new Error(`${e.name} is damaged in the archive: it is bigger than the archive says`);
     if (out.length < e.size) throw new Error(`${e.name} is damaged in the archive: it is smaller than the archive says`);
@@ -409,6 +392,14 @@ async function extract(j, { dir, signal, place }) {
     fs.mkdirSync(d, { recursive: true });
     createdDirs.add(d);
   };
+  // Where an entry goes, in a folder that exists. The answer depends on what is on disk at the time.
+  const prepare = (raw, e) => {
+    const file = place.unique(raw);
+    const rel = path.relative(root, file);
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) throw new Error(`${e.name} would land outside the folder`);
+    ensureDir(path.dirname(file));
+    return file;
+  };
   let singleFile = "";
   try {
     // Open each run file once for the entire extraction instead of twice per entry.
@@ -435,10 +426,7 @@ async function extract(j, { dir, signal, place }) {
     if (hasCollision) {
       for (let k = 0; k < entries.length; k++) {
         const e = entries[k];
-        const file = place.unique(rawTargets[k]);
-        const rel = path.relative(root, file);
-        if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) throw new Error(`${e.name} would land outside the folder`);
-        ensureDir(path.dirname(file));
+        const file = prepare(rawTargets[k], e);
         if (single) {
           // Creating the file now fails if another program took the name, before the cleanup below counts it as ours.
           fs.closeSync(fs.openSync(file, "wx"));
@@ -449,15 +437,7 @@ async function extract(j, { dir, signal, place }) {
         place.mark(file);
       }
     } else {
-      const files = new Array(entries.length);
-      for (let k = 0; k < entries.length; k++) {
-        const e = entries[k];
-        const file = place.unique(rawTargets[k]);
-        const rel = path.relative(root, file);
-        if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) throw new Error(`${e.name} would land outside the folder`);
-        ensureDir(path.dirname(file));
-        files[k] = file;
-      }
+      const files = entries.map((e, k) => prepare(rawTargets[k], e));
       const ctrl = new AbortController();
       const onAbort = () => ctrl.abort(signal.reason);
       if (signal?.aborted) ctrl.abort(signal.reason);
@@ -489,8 +469,6 @@ async function extract(j, { dir, signal, place }) {
       for (let k = 0; k < files.length; k++) place.mark(files[k]);
     }
   } catch (err) {
-    for (const fh of handles.values()) await fh.close().catch(() => {});
-    handles.clear();
     // The file or folder was new, so this removes nothing the user had.
     if (!single) fs.rmSync(root, { recursive: true, force: true });
     else if (singleFile) fs.rmSync(singleFile, { force: true });
@@ -501,4 +479,4 @@ async function extract(j, { dir, signal, place }) {
   return single ? singleFile : root;
 }
 
-module.exports = { directoryOf, readDirectory, planRuns, readZip, zipView, chooseEntries, entryParts, extract, decodeName };
+module.exports = { directoryOf, planRuns, readZip, zipView, chooseEntries, entryParts, extract };
