@@ -43,7 +43,3 @@
 .trim-times { display: grid; grid-template-columns: 1fr auto 1fr; align-items: baseline; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .trim-times span:last-child { text-align: right; }
 .trim-times b { color: var(--text-soft); font-weight: 600; }
-
-@media (prefers-reduced-motion: reduce) {
-  .trim-sel, .trim-handle, .trim-bubble { transition: none; }
-}

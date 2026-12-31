@@ -138,3 +138,35 @@
 .sky-card::after {
   box-shadow: inset 0 1px 0 #ffffff12, inset 0 -18px 28px -20px rgb(from var(--accent-glow) r g b / 40%);
 }
+
+/* What every window shares. This file loads first, so a window's own styles win a tie. */
+* { box-sizing: border-box; }
+body {
+  margin: 0; overflow: hidden; user-select: none; color: var(--text); font: 400 14px/1.45 var(--font);
+  font-feature-settings: "cv11", "ss01"; -webkit-font-smoothing: antialiased;
+}
+button, input, select { font: inherit; color: inherit; }
+h1, h2, h3, p { margin: 0; }
+[hidden] { display: none !important; }
+.ic { width: 16px; height: 16px; flex: none; display: block; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+.btn {
+  display: inline-flex; align-items: center; gap: 7px; border: 1px solid var(--line);
+  background: var(--inset-glass); color: var(--text-soft); white-space: nowrap; flex: none;
+}
+.btn .ic { color: var(--muted); }
+.btn:hover { border-color: var(--line-accent); color: var(--text); background: var(--surface-raised); }
+.btn.ghost { border-color: #0000; background: transparent; color: var(--muted); }
+.btn.ghost:hover { color: var(--text); background: var(--accent-hover); }
+.btn.primary { padding: 0 16px; border-color: #0000; background: var(--glow-fill); box-shadow: var(--glow-edge); color: #fff; font-weight: 600; }
+.btn.primary:hover { filter: brightness(1.2); }
+.btn.primary .ic { color: var(--accent-ink); }
+
+/* The thin scroll bar of a list or panel inside a window. */
+:is(.set-body, .subs-list, .ft-list, .pl-list, .files .list)::-webkit-scrollbar { width: 8px; }
+:is(.set-body, .subs-list, .ft-list, .pl-list, .files .list)::-webkit-scrollbar-thumb { background: var(--accent-border); border-radius: 8px; border: 2px solid #0000; background-clip: padding-box; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
