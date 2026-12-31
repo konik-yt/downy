@@ -898,13 +898,13 @@ class Manager extends EventEmitter {
     // Resolve symlinks, parent junctions, and 8.3 short names (e.g. PROGRA~1) to their canonical path.
     let realSrc;
     try {
-      realSrc = await (fs.promises.realpath.native ? fs.promises.realpath.native(src) : fs.promises.realpath(src));
+      realSrc = await fs.promises.realpath(src);
     } catch {
       throw new Error("The downloaded file is no longer on disk");
     }
     const realPath = async (p) => {
       try {
-        return await (fs.promises.realpath.native ? fs.promises.realpath.native(p) : fs.promises.realpath(p));
+        return await fs.promises.realpath(p);
       } catch {
         return path.resolve(p);
       }
@@ -933,11 +933,7 @@ class Manager extends EventEmitter {
     };
     if (incognito) job.incognito = true;
     const destDir = this.targetDir(job);
-    let realDestDir = destDir;
-    try {
-      realDestDir = await (fs.promises.realpath.native ? fs.promises.realpath.native(destDir) : fs.promises.realpath(destDir));
-    } catch {}
-    const sameDir = norm(path.dirname(realSrc)) === norm(realDestDir);
+    const sameDir = norm(path.dirname(realSrc)) === norm(await realPath(destDir));
     let dest;
     if (sameDir && path.basename(src).toLowerCase() === name.toLowerCase()) {
       dest = src;
