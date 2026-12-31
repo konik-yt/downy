@@ -86,10 +86,10 @@ async function track(promise) {
   }
 }
 
-async function handle(msg) {
+async function handle(msg, sender) {
   switch (msg.type) {
     case "status": return call("/api/status");
-    case "formats": return call("/api/formats", { url: msg.url, cookies: await pageCookies(msg.url) });
+    case "formats": return call("/api/formats", { url: msg.url, cookies: await pageCookies(msg.url, await incognitoStore(sender.tab?.incognito)) });
     case "download": return call("/api/download", { url: msg.url, option: msg.option });
     case "list": {
       const qs = msg.id ? `?id=${encodeURIComponent(msg.id)}` : msg.limit ? `?limit=${encodeURIComponent(msg.limit)}` : "";
@@ -110,7 +110,8 @@ async function handle(msg) {
 // Sites like Reddit and Vimeo only show videos to signed-in users, so yt-dlp gets
 // the site's cookies. Not for YouTube, where yt-dlp warns that cookies can get an
 // account flagged. A player on a subdomain (player.vimeo.com) gets its parent site's cookies.
-async function pageCookies(url) {
+async function pageCookies(url, storeId) {
+  if (storeId === null) return [];
   let host;
   try {
     host = new URL(url).hostname.replace(/^www\./, "");
@@ -126,8 +127,8 @@ async function pageCookies(url) {
   const withParent = labels.length >= 3 && labels[1].length > 3 && !shared;
   try {
     const lists = await Promise.all([
-      chrome.cookies.getAll({ url }),
-      withParent ? chrome.cookies.getAll({ domain: parent }) : [],
+      chrome.cookies.getAll({ url, storeId }),
+      withParent ? chrome.cookies.getAll({ domain: parent, storeId }) : [],
     ]);
     const seen = new Set();
     const out = [];
@@ -186,7 +187,8 @@ async function grab(tabId) {
   if (!links.length) throw new Error("This page has no links to files.");
   const origins = [...new Set(links.map((l) => new URL(l.url).origin))].slice(0, 50);
   const cookies = {};
-  const headers = await Promise.all(origins.map((origin) => cookieHeader(origin + "/")));
+  const storeId = await incognitoStore(tab.incognito);
+  const headers = await Promise.all(origins.map((origin) => cookieHeader(origin + "/", storeId)));
   for (let i = 0; i < origins.length; i++) {
     if (headers[i]) cookies[origins[i]] = headers[i];
   }
@@ -223,11 +225,11 @@ function safeUrl(url, mime) {
   return s.slice(0, 2048);
 }
 
-// An incognito download needs the cookies of the incognito store. Chrome lists that store
+// An incognito download or tab needs the cookies of the incognito store. Chrome lists that store
 // only when the extension may run in incognito. Without it the answer is null, so no
 // cookies go out rather than the wrong ones.
-async function incognitoStore(item) {
-  if (!item.incognito) return undefined;
+async function incognitoStore(incognito) {
+  if (!incognito) return undefined;
   try {
     const stores = await chrome.cookies.getAllCookieStores();
     return stores.find((s) => s.id !== "0")?.id ?? null;
@@ -309,7 +311,7 @@ async function takeOver(item) {
   let taken = false;
   let alreadyDone = false;
   try {
-    const storeId = await incognitoStore(item);
+    const storeId = await incognitoStore(item.incognito);
     const redirected = item.finalUrl && item.url && item.finalUrl !== item.url;
     const [[now], cookies, fallbackCookies] = await Promise.all([
       chrome.downloads.search({ id: item.id }),
@@ -386,8 +388,8 @@ chrome.downloads.onChanged.addListener((delta) => {
   else if (state === "complete") track(handOver(delta.id)).catch(() => {});
 });
 
-chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
-  track(handle(msg)).then(
+chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+  track(handle(msg, sender)).then(
     (data) => reply({ ok: true, data }),
     (err) => reply({ ok: false, error: err.message, offline: !!err.offline }),
   );
