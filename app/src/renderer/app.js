@@ -2591,6 +2591,13 @@ function closeOnOutsideClick(dialog) {
   });
 }
 
+function showMaximized(maximized) {
+  const b = $("maxBtn");
+  b.dataset.icon = maximized ? "restore" : "square";
+  b.setAttribute("aria-label", maximized ? "Restore" : "Maximize");
+  paintIcons(b.parentElement);
+}
+
 function wire() {
   addEventListener("resize", fitSky);
   fitSky();
@@ -2598,12 +2605,7 @@ function wire() {
   paintIcons();
 
   for (const b of document.querySelectorAll("[data-win]")) b.onclick = () => downy.windowAction(b.dataset.win);
-  downy.onWindow(({ maximized }) => {
-    const b = $("maxBtn");
-    b.dataset.icon = maximized ? "restore" : "square";
-    b.setAttribute("aria-label", maximized ? "Restore" : "Maximize");
-    paintIcons(b.parentElement);
-  });
+  downy.onWindow(({ maximized }) => showMaximized(maximized));
   document.querySelector(".titlebar").addEventListener("dblclick", (e) => {
     if (!e.target.closest("button")) downy.windowAction("maximize");
   });
@@ -2983,10 +2985,7 @@ async function resync() {
   Object.assign(state, { downloads: res.data.downloads, settings: res.data.settings, tools: res.data.tools, extension: res.data.extension, update: res.data.update, install: res.data.install, schedule: res.data.schedule });
   state.steps = toolsMissing() ? 3 : 2;
   $("folderStepCount").textContent = `Step 1 of ${state.steps}`;
-  if (res.data.maximized) {
-    $("maxBtn").dataset.icon = "restore";
-    paintIcons($("maxBtn").parentElement);
-  }
+  showMaximized(res.data.maximized);
   trackSpeed();
   render();
   renderSettings();
