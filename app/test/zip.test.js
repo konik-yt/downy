@@ -218,3 +218,16 @@ test("extract refuses an archive part that is shorter than it should be", async 
     assert.deepEqual(fs.readdirSync(out), []);
   }
 });
+
+test("extract leaves a file alone that another program creates under the same name", async (t) => {
+  const { work, job } = await runJob(t, ENTRIES.slice(0, 5), [0]);
+  const p = place();
+  const free = p.unique;
+  p.unique = (file) => {
+    const found = free(file);
+    fs.writeFileSync(found, "the user's own file"); // right after the name was found free
+    return found;
+  };
+  await assert.rejects(extract(job, { dir: work, signal: new AbortController().signal, place: p }), { code: "EEXIST" });
+  assert.equal(fs.readFileSync(path.join(work, "stored.txt"), "utf8"), "the user's own file");
+});

@@ -436,12 +436,16 @@ async function extract(j, { dir, signal, place }) {
       for (let k = 0; k < entries.length; k++) {
         const e = entries[k];
         const file = place.unique(rawTargets[k]);
-        if (single) singleFile = file;
         const rel = path.relative(root, file);
         if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) throw new Error(`${e.name} would land outside the folder`);
         ensureDir(path.dirname(file));
+        if (single) {
+          // Creating the file now fails if another program took the name, before the cleanup below counts it as ours.
+          fs.closeSync(fs.openSync(file, "wx"));
+          singleFile = file;
+        }
         const run = runOf(e);
-        await unpack(e, run, file, signal, handles.get(run.path));
+        await unpack(e, run, file, signal, handles.get(run.path), single ? "w" : "wx");
         place.mark(file);
       }
     } else {
