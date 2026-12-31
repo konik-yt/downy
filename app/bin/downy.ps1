@@ -12,14 +12,16 @@ $cli = [System.IO.Path]::GetFullPath($cli)
 
 $nodeCmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($nodeCmd) {
-  if ($PSVersionTable.PSVersion.Major -lt 7 -or $PSNativeCommandArgumentPassing -eq 'Legacy') {
+  # A PowerShell without this variable (5.1, 7.0, 7.1) passes arguments the old way too.
+  if (-not (Test-Path variable:PSNativeCommandArgumentPassing) -or $PSNativeCommandArgumentPassing -eq 'Legacy') {
     $nodeArgs = @($args | ForEach-Object {
       $s = [string]$_
       if ($s -eq "") {
         '""'
       } else {
         $s = [regex]::Replace($s, '(\\*)"', '$1$1\"')
-        if ($s -match '\s') {
+        # PowerShell 6 and later double a trailing backslash themselves.
+        if ($s -match '\s' -and $PSVersionTable.PSVersion.Major -lt 6) {
           $s = [regex]::Replace($s, '(\\*)$', '$1$1')
         }
         $s
