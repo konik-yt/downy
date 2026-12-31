@@ -267,7 +267,7 @@ test("the link grabber opens the app's picker with the links to files and the co
 
 test("control calls reach the manager with a string id", async (t) => {
   const { ext, calls } = await start(t);
-  for (const [path, name] of [["/api/pause", "manager.pause"], ["/api/resume", "manager.resume"], ["/api/cancel", "manager.cancel"], ["/api/remove", "manager.remove"]]) {
+  for (const [path, name] of [["/api/pause", "manager.pause"], ["/api/resume", "manager.resume"], ["/api/cancel", "manager.cancel"]]) {
     const res = await ext(path, { method: "POST", body: { id: 7 } });
     assert.deepEqual(res.json, { ok: true });
     assert.deepEqual(calls.at(-1), [name, "7"]);

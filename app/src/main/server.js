@@ -359,8 +359,6 @@ function startServer({ manager, cache, settings, tools, prompts, actions, token,
         case "/api/pause": manager.pause(id); break;
         case "/api/resume": manager.resume(id); break;
         case "/api/cancel": manager.cancel(id); break;
-        case "/api/remove": manager.remove(id); break;
-        case "/api/clear": manager.clearFinished(); break;
         case "/api/open": actions.reveal(id, data.select !== false); break;
         case "/api/show": actions.show(id || null); break;
         default:
