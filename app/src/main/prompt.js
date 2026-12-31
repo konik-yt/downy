@@ -253,15 +253,20 @@ class Prompts {
   async submit(box, choice) {
     if (box.busy) throw new Error("These downloads were already answered.");
     box.busy = true;
+    // While a video is read, the user can still close the window or leave a row out.
+    const wanted = (e) => box.win && box.entries.includes(e);
     try {
       const schedule = !!choice.schedule;
       const custom = { dir: typeof choice.dir === "string" ? choice.dir : "", name: typeof choice.name === "string" ? choice.name : "", schedule };
       if (box.entries.length === 1 && !box.collecting) {
         const item = box.entries[0];
         const subs = Array.isArray(choice.subtitles) && choice.subtitles.every((x) => typeof x === "string") ? choice.subtitles : undefined;
-        const d = item.kind === "video"
-          ? await this.manager.add(item.url, choice.optionId || item.view.optionId, custom, choice.clip, subs)
-          : this.manager.commit(item.zip ? chooseEntries(item.draft, item.zip, choice.files) : item.draft, custom);
+        const job = item.kind === "video"
+          ? await this.manager.draftVideo(item.url, choice.optionId || item.view.optionId, choice.clip, subs)
+          : item.zip ? chooseEntries(item.draft, item.zip, choice.files) : item.draft;
+        if (!wanted(item)) throw new Error("This download was cancelled.");
+        const d = this.manager.commit(job, custom);
+        if (subs && job.kind === "video") this.manager.rememberSubtitles(item.url, subs);
         this.started(item, d);
         box.win?.close();
         this.onStart(d);
@@ -271,12 +276,14 @@ class Prompts {
       const rank = (e) => (order.includes(e.id) ? order.indexOf(e.id) : order.length);
       const entries = [...box.entries].sort((a, b) => rank(a) - rank(b));
       const formats = choice.formats && typeof choice.formats === "object" ? choice.formats : {};
-      const drafts = [];
+      const jobs = new Map();
       for (const e of entries) {
-        drafts.push(e.kind === "video" ? await this.manager.draftVideo(e.url, String(formats[e.id] || e.view.optionId)) : e.draft);
+        jobs.set(e, e.kind === "video" ? await this.manager.draftVideo(e.url, String(formats[e.id] || e.view.optionId)) : e.draft);
       }
-      const { downloads } = this.manager.commitBatch(drafts, { dir: custom.dir, schedule }, choice.mode === "all" ? "all" : "one");
-      entries.forEach((e, k) => this.started(e, downloads[k]));
+      const kept = entries.filter(wanted);
+      if (!kept.length) throw new Error("These downloads were cancelled.");
+      const { downloads } = this.manager.commitBatch(kept.map((e) => jobs.get(e)), { dir: custom.dir, schedule }, choice.mode === "all" ? "all" : "one");
+      kept.forEach((e, k) => this.started(e, downloads[k]));
       box.win?.close();
       this.onStart(downloads[0]);
       return downloads[0];
