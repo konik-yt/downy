@@ -43,12 +43,17 @@ const CURRENT = path.join(VERIFY, "current");
 
 let argv = process.argv.slice(2);
 let cmd = argv[0];
+// Both take the flag out of argv, so what is left are the positional arguments.
+const has = (name) => {
+  const i = argv.indexOf(name);
+  if (i >= 0) argv.splice(i, 1);
+  return i >= 0;
+};
 const flag = (name) => {
   const i = argv.indexOf(name);
   if (i < 0) return undefined;
-  const v = argv[i + 1];
-  argv.splice(i, v === undefined || v.startsWith("--") ? 1 : 2);
-  return v === undefined || v.startsWith("--") ? true : v;
+  if (i + 1 === argv.length) throw new Error(`${name} needs a value`);
+  return argv.splice(i, 2)[1];
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -546,7 +551,7 @@ async function serve(dir) {
 // ------------------------------------------------------------------ launch / doctor / cleanup
 
 async function launch() {
-  const fresh = !!flag("--fresh");
+  const fresh = has("--fresh");
   const history = flag("--history");
   const id = new Date().toISOString().replace(/[:.]/g, "-").replace("T", "_").slice(0, 19);
   const dir = path.join(VERIFY, `run-${id}`);
@@ -565,7 +570,7 @@ async function launch() {
     }, null, 2));
   }
 
-  if (typeof history === "string") fs.copyFileSync(path.resolve(history), path.join(data, "downloads.json"));
+  if (history) fs.copyFileSync(path.resolve(history), path.join(data, "downloads.json"));
 
   // The file server outlives this command, so it runs as its own detached process.
   const srv = spawn(process.execPath, [fileURLToPath(import.meta.url), "__serve", dir], { detached: true, stdio: "ignore", windowsHide: true });
@@ -872,13 +877,13 @@ async function main() {
     case "click": {
       const run = readRun();
       const text = flag("--text");
-      await click(run, argv[1], kind, typeof text === "string" ? text : undefined);
-      log(run, `click ${kind} ${argv[1]}${typeof text === "string" ? ` "${text}"` : ""}`);
+      await click(run, argv[1], kind, text);
+      log(run, `click ${kind} ${argv[1]}${text === undefined ? "" : ` "${text}"`}`);
       return console.log(`clicked ${argv[1]}`);
     }
     case "type": {
       const run = readRun();
-      const replace = !!flag("--replace");
+      const replace = has("--replace");
       await click(run, argv[1], kind);
       await withPage(run, kind, async (c) => {
         if (replace) {
