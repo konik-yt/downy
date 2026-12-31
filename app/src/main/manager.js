@@ -512,16 +512,7 @@ class Manager extends EventEmitter {
   _publicCached(j) {
     if (!this.runtime.has(j.id)) {
       const cached = this._pubCache.get(j.id);
-      if (
-        cached
-        && cached.status === j.status
-        && cached.downloaded === j.downloaded
-        && cached.order === j.order
-        && cached.limit === (j.limit || 0)
-        && cached.batch === (j.batch || null)
-        && cached.scheduled === !!j.onSchedule
-        && cached.filepath === j.filepath
-      ) return cached;
+      if (cached) return cached;
       const pub = this.public(j);
       this._pubCache.set(j.id, pub);
       return pub;
