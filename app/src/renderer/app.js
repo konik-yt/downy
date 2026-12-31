@@ -453,7 +453,7 @@ function groups(view, snap) {
         curStart = new Date(y, m, day).getTime();
         curEnd = new Date(y, m, day + 1).getTime();
         curList = [d];
-        out.push({ id: `day-${ts}`, key: "day", label: dayLabel(ts), items: curList });
+        out.push({ id: `day-${curStart}`, key: "day", label: dayLabel(ts), items: curList });
       } else {
         curList.push(d);
       }
