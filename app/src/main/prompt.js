@@ -37,8 +37,8 @@ class Prompts {
     this.settings = settings;
     this.items = new Map(); // request id -> { id, state, downloadId, kind, url, site, draft, view }
     this.boxes = new Set(); // open windows: { win, entries, collecting, site, busy }
-    let theme = settings?.get().theme;
-    settings?.on("change", (next) => {
+    let theme = settings.get().theme;
+    settings.on("change", (next) => {
       if (next.theme === theme) return;
       theme = next.theme;
       for (const box of this.boxes) box.win?.webContents.send("settings", next);
@@ -73,7 +73,7 @@ class Prompts {
     handle("prompt:submit", (box, choice) => this.submit(box, choice && typeof choice === "object" ? choice : {}));
     handle("prompt:cancel", (box) => box.win.close());
     // "Show file" on the note about a download Downy already has.
-    handle("prompt:reveal", (_box, id) => this.reveal?.(String(id)));
+    handle("prompt:reveal", (_box, id) => this.reveal(String(id)));
     ipcMain.on("prompt:size", (e, height) => {
       if (!fromApp(e)) return;
       const box = this.boxOf(e.sender);
@@ -84,7 +84,7 @@ class Prompts {
 
   // What the window says about downloads Downy already has of the same link, video or file.
   dupes(spec) {
-    return this.settings?.get().warnDuplicates === false ? [] : this.manager.duplicates(spec);
+    return this.settings.get().warnDuplicates === false ? [] : this.manager.duplicates(spec);
   }
 
   boxOf(sender) {
@@ -110,7 +110,7 @@ class Prompts {
         kind: "video", title, thumbnail: info.thumbnail || "", site, duration: info.duration || 0, storyboard: storyboard(info),
         options: publicOptions(options), optionId, targets,
         subtitles: subtitles.publicTracks(list),
-        subtitlePick: subtitles.preselect(list, this.settings?.get().subtitleLangs),
+        subtitlePick: subtitles.preselect(list, this.settings.get().subtitleLangs),
         dupes: this.dupes({ url }),
       },
     });
@@ -223,10 +223,10 @@ class Prompts {
     const files = box.entries.every((e) => e.kind === "file");
     return {
       collecting: box.collecting,
-      maxActive: this.settings?.get().maxActive || 3,
-      theme: this.settings?.get().theme || "original",
+      maxActive: this.settings.get().maxActive,
+      theme: this.settings.get().theme,
       // The download folder, so the window can name folders inside it the short way, like YouTube/1080p.
-      root: this.settings?.get().downloadDir || "",
+      root: this.settings.get().downloadDir,
       // Files all go to Downloads, so the window can name the folder. With videos it can't.
       dir: files ? box.entries[0]?.view.targets.file.dir || "" : "",
       entries: box.entries.map((e) => ({ id: e.id, ...e.view })),
