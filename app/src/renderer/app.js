@@ -2581,6 +2581,16 @@ async function saveSchedule(patch) {
 
 // ------------------------------------------------------------------ setup
 
+// Closes a dialog on a click beside it. Selecting text with the mouse can end outside the dialog,
+// which must not close it.
+function closeOnOutsideClick(dialog) {
+  let pressedOutside = false;
+  dialog.addEventListener("mousedown", (e) => pressedOutside = e.target === dialog);
+  dialog.addEventListener("click", (e) => {
+    if (pressedOutside && e.target === dialog) dialog.close();
+  });
+}
+
 function wire() {
   addEventListener("resize", fitSky);
   fitSky();
@@ -2755,16 +2765,12 @@ function wire() {
     $("openSettings").setAttribute("aria-pressed", "true");
   };
   dialog.addEventListener("close", () => $("openSettings").setAttribute("aria-pressed", "false"));
-  dialog.addEventListener("click", (e) => {
-    if (e.target === dialog) dialog.close();
-  });
+  closeOnOutsideClick(dialog);
   $("openSettings").onclick = openSettings;
 
   const limitDialog = $("limitDialog");
   const limitForm = $("limitForm");
-  limitDialog.addEventListener("click", (e) => {
-    if (e.target === limitDialog) limitDialog.close();
-  });
+  closeOnOutsideClick(limitDialog);
   $("limitClear").onclick = async () => {
     if (!limitTargetId) return;
     try {
@@ -2797,12 +2803,7 @@ function wire() {
   });
   $("checkForm").elements.checksum.addEventListener("input", () => showCheck(""));
   $("checkClose").onclick = () => checkDialog.close();
-  // Selecting a checksum with the mouse can end outside the dialog, which must not close it.
-  let pressedOutside = false;
-  checkDialog.addEventListener("mousedown", (e) => pressedOutside = e.target === checkDialog);
-  checkDialog.addEventListener("click", (e) => {
-    if (pressedOutside && e.target === checkDialog) checkDialog.close();
-  });
+  closeOnOutsideClick(checkDialog);
   // The close event comes a moment after the dialog closes. By then it can be open for another file.
   checkDialog.addEventListener("close", () => {
     if (!checkDialog.open) stopCheck();
