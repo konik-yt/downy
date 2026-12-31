@@ -32,6 +32,7 @@ function applySchedule(view) {
 
 async function cancel() {
   const btn = $("cancel");
+  if (btn.disabled) return; // Escape repeats while it is held
   btn.disabled = true;
   const res = await downy.cancelCountdown();
   if (!res.ok) btn.disabled = false;
