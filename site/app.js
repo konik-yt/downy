@@ -1014,6 +1014,7 @@
   const stepPrev = document.getElementById("stepPrev");
   const stepNext = document.getElementById("stepNext");
   let activeStep = 0;
+  let swapTimer = 0;
 
   function showStep(index) {
     activeStep = (index + SETUP_CLIPS.length) % SETUP_CLIPS.length;
@@ -1028,9 +1029,9 @@
     viewerCaption.textContent = clip.caption;
 
     viewerImg.classList.add("is-swapping");
-    const nextSrc = clip.src;
-    setTimeout(() => {
-      viewerImg.src = nextSrc;
+    clearTimeout(swapTimer);
+    swapTimer = setTimeout(() => {
+      viewerImg.src = clip.src;
       viewerImg.alt = clip.alt;
       viewerImg.classList.remove("is-swapping");
     }, reducedMotion.matches ? 0 : 120);
