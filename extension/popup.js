@@ -37,8 +37,9 @@ async function refresh() {
     list.replaceChildren(...items.map((d) => {
       const li = el("li");
       const pct = Math.round(d.progress * 100);
+      const got = size(d.downloaded) || "0 B";
       const meta = d.status === "downloading"
-        ? [`${pct}%`, d.expected ? `${size(d.downloaded) || "0 B"} of ${size(d.expected)}` : size(d.downloaded), d.speed ? `${size(d.speed)}/s` : ""].filter(Boolean).join("  ")
+        ? (d.expected ? `${pct}%  ${got} of ${size(d.expected)}` : got) + (d.speed ? `  ${size(d.speed)}/s` : "")
         : `${STATUS[d.status] || d.status}  ${d.label}`;
       li.append(el("div", "t", d.title), el("div", "m", d.status === "error" ? d.error : meta));
       if (["queued", "downloading", "merging", "converting"].includes(d.status)) {

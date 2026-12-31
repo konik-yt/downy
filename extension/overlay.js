@@ -279,7 +279,7 @@
 
     async start(option) {
       this.closeMenu();
-      clearTimeout(this.idleTimer);
+      this.setIdle();
       this.doneId = null;
       this.text.textContent = "Starting…";
       const vid = this.video.id;
