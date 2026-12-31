@@ -1912,10 +1912,7 @@ function openZip(url, zip) {
 
 function renderZip(p) {
   const { url, zip } = state.picker;
-  const head = el("div", "pick-head");
-  const txt = el("div");
-  txt.append(el("div", "pick-title", zip.title), el("div", "pick-sub", `${files(zip.files.length)}, ${size(zip.size)}`));
-  head.append(el("span", "ft-tile", "ZIP"), txt);
+  const head = pickHead(el("span", "ft-tile", "ZIP"), zip.title, `${files(zip.files.length)}, ${size(zip.size)}`);
   const some = el("button", "btn primary");
   const whole = el("button", "btn", "Download whole archive");
   const cancel = el("button", "btn ghost", "Cancel");
@@ -1964,10 +1961,8 @@ function dupeBox(dupes) {
 // A pasted file link Downy already has: download it again, or leave it.
 function renderDupe(p) {
   const { url, dupe } = state.picker;
-  const head = el("div", "pick-head");
-  const txt = el("div");
-  txt.append(el("div", "pick-title", dupe.title), el("div", "pick-sub", dupe.size ? size(dupe.size) : "Size unknown"));
-  head.append(el("span", "ft-tile", (dupe.ext || "file").toUpperCase().slice(0, 4)), txt);
+  const tile = el("span", "ft-tile", (dupe.ext || "file").toUpperCase().slice(0, 4));
+  const head = pickHead(tile, dupe.title, dupe.size ? size(dupe.size) : "Size unknown");
   const again = el("button", "btn primary", "Download again");
   const cancel = el("button", "btn ghost", "Cancel");
   for (const b of [again, cancel]) b.type = "button";
@@ -2007,18 +2002,16 @@ function renderPicker() {
   if (state.picker.paste) return renderPaste(p);
   if (state.picker.playlist) return renderPlaylist(p);
   const { info } = state.picker;
-  const head = el("div", "pick-head");
   const img = el("img");
   img.src = info.thumbnail || "";
   img.alt = "";
   img.referrerPolicy = "no-referrer";
-  const txt = el("div");
-  txt.append(el("div", "pick-title", info.title || ""), el("div", "pick-sub", info.channel || ""));
+  const head = pickHead(img, info.title || "", info.channel || "");
   const trim = el("button", "link pick-trim", state.picker.trim ? "Cancel trim" : "Trim");
   trim.type = "button";
   trim.setAttribute("aria-expanded", String(state.picker.trim));
   trim.onclick = toggleTrim;
-  head.append(img, txt, ...(info.list ? [playlistLink(info.list)] : []), trim);
+  head.append(...(info.list ? [playlistLink(info.list)] : []), trim);
 
   const groups = [
     ["Video", info.options.filter((o) => o.kind === "video")],
@@ -2035,8 +2028,7 @@ function renderPicker() {
     for (const o of opts) {
       const b = el("button", "pick");
       b.type = "button";
-      const label = o.kind === "video" ? o.label.replace(/^MP4 file, quality /, "") : o.kind === "mp3" ? "MP3" : "M4A";
-      b.append(el("b", "", label), el("span", "", [o.kind === "video" ? "MP4" : "Audio", o.sizeText].filter(Boolean).join(", ")));
+      b.append(el("b", "", shortQuality(o)), el("span", "", [o.kind === "video" ? "MP4" : "Audio", o.sizeText].filter(Boolean).join(", ")));
       b.title = state.settings?.organize ? `${o.label}, saved to YouTube / ${o.folder}` : o.label;
       b.dataset.id = o.id;
       b.onclick = () => startDownload(o);
