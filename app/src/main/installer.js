@@ -22,12 +22,7 @@ const NO_UPDATE = [0x8a15002b, -1978335189];
 
 function winget(args, onLine) {
   return new Promise((resolve, reject) => {
-    let proc;
-    try {
-      proc = spawn("winget", args, { windowsHide: true });
-    } catch (e) {
-      return reject(e);
-    }
+    const proc = spawn("winget", args, { windowsHide: true });
     const tail = [];
     const keep = (line) => {
       tail.push(line);
@@ -61,7 +56,6 @@ class Installer extends EventEmitter {
   constructor(dataDir) {
     super();
     this.stamp = path.join(dataDir, "yt-dlp-checked");
-    // { running, tool, label, received, total, error, done: [names] }
     this.state = { running: false, tool: null, label: "", received: 0, total: 0, error: null, done: [] };
   }
 

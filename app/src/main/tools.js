@@ -7,19 +7,17 @@ const MISS_TTL = 60 * 1000; // a missing tool is looked for again after a minute
 
 function onPath(name) {
   // Only .exe on Windows: spawn without a shell cannot run .cmd or .bat files (EINVAL).
-  const exts = process.platform === "win32" ? [".exe"] : [""];
+  const file = process.platform === "win32" ? name + ".exe" : name;
   const seen = new Set();
   for (const dir of (process.env.PATH || "").split(path.delimiter)) {
     if (!dir) continue;
     const key = process.platform === "win32" ? dir.toLowerCase() : dir;
     if (seen.has(key)) continue;
     seen.add(key);
-    for (const ext of exts) {
-      const full = path.join(dir, name + ext);
-      try {
-        if (fs.statSync(full).isFile()) return full;
-      } catch {}
-    }
+    const full = path.join(dir, file);
+    try {
+      if (fs.statSync(full).isFile()) return full;
+    } catch {}
   }
   return null;
 }

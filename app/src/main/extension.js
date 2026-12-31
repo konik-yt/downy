@@ -49,7 +49,7 @@ class ExtensionCopy {
     this.dir = path.join(dataDir, "Chrome extension");
     this.version = versionIn(bundledDir());
     this.token = loadToken(dataDir);
-    this.seen = null; // { version, at } from the last request the extension made
+    this.seen = null; // { version } from the last request the extension made
   }
 
   // A dev build copies every time, since the files change without a new version.
@@ -74,7 +74,7 @@ class ExtensionCopy {
   markSeen(version) {
     const v = version || null;
     const changed = !this.seen || this.seen.version !== v;
-    this.seen = { version: v, at: Date.now() };
+    this.seen = { version: v };
     return changed;
   }
 
