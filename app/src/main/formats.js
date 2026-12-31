@@ -209,7 +209,7 @@ function buildOptions(info) {
     const f = formats[i];
     const hasV = f.vcodec && f.vcodec !== "none";
     const hasA = f.acodec && f.acodec !== "none";
-    if (f.vcodec !== "none") hasAnyVideo = true;
+    if (f.vcodec !== "none" && f.ext !== "mhtml") hasAnyVideo = true;
     if (f.vcodec === "none" && hasA) {
       const sc = audioScore(f);
       if (f.ext === "m4a" && sc.http) {
@@ -247,8 +247,8 @@ function buildOptions(info) {
     const h = heights[i];
     let video = videoByH.get(h)?.f || null;
     let streams;
-    if (video && audio) {
-      streams = [stream("video", video), { ...audioStream }];
+    if (video && (audio || !combinedByH.size)) {
+      streams = audio ? [stream("video", video), { ...audioStream }] : [stream("video", video)];
     } else {
       // Old videos may only have a combined stream at this height.
       video = combinedByH.get(h) || null;

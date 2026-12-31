@@ -101,6 +101,22 @@ test("buildOptions falls back to the combined stream when there is no separate a
   assert.deepEqual(options[0].streams.map((s) => s.role), ["combined"]);
 });
 
+test("buildOptions offers every height of a video that has no sound at all", () => {
+  const v = (id, height) => ({ format_id: id, ext: "mp4", height, vcodec: "avc1", acodec: "none", protocol: "https", url: `https://v/${id}` });
+  const silent = buildOptions({ formats: [v("a", 1080), v("b", 720)] });
+  assert.deepEqual(silent.map((o) => [o.id, o.streams.map((s) => s.formatId)]), [["v1080", ["a"]], ["v720", ["b"]]]);
+
+  // When some format has sound, a taller one without it is not offered in silence.
+  const mixed = buildOptions({ formats: [v("a", 1080), { ...v("c", 360), acodec: "mp4a" }] });
+  assert.deepEqual(mixed.map((o) => o.id), ["v360"]);
+});
+
+test("buildOptions offers no video for an audio page whose only pictures are storyboards", () => {
+  const audio = { format_id: "140", ext: "m4a", vcodec: "none", acodec: "mp4a.40.2", protocol: "https", url: "https://a/140" };
+  const board = { format_id: "sb0", ext: "mhtml", protocol: "mhtml" };
+  assert.deepEqual(buildOptions({ formats: [board, audio] }).map((o) => o.id), ["m4a", "mp3"]);
+});
+
 test("buildOptions lets yt-dlp choose when formats have no height", () => {
   const info = { formats: [{ format_id: "hls", ext: "mp4", vcodec: "avc1", acodec: "mp4a", protocol: "m3u8_native" }] };
   const [best] = buildOptions(info);
