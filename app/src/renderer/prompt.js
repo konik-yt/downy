@@ -68,36 +68,11 @@ function applySingle() {
   showDir();
 }
 
-function paintSubs(e) {
-  const names = (e.subtitles || []).filter((t) => subsPick.has(t.id)).map((t) => (t.auto ? `${t.name} (auto)` : t.name));
-  $("subsLabel").replaceChildren("Subtitles: ", el("b", "", names.length ? names.join(", ") : "None"));
-}
-
 function renderSubs(e) {
   if (subsFor === e.id) return;
   subsFor = e.id;
   subsPick = new Set(e.subtitlePick || []);
-  const rows = [];
-  let autoShown = false;
-  for (const t of e.subtitles || []) {
-    if (t.auto && !autoShown) {
-      autoShown = true;
-      rows.push(el("div", "subs-group", "Auto-generated"));
-    }
-    const row = el("label", "subs-item");
-    const cb = el("input");
-    cb.type = "checkbox";
-    cb.checked = subsPick.has(t.id);
-    cb.onchange = () => {
-      if (cb.checked) subsPick.add(t.id);
-      else subsPick.delete(t.id);
-      paintSubs(e);
-    };
-    row.append(cb, el("span", "", t.name));
-    rows.push(row);
-  }
-  $("subsList").replaceChildren(...rows);
-  paintSubs(e);
+  fillSubs(e.subtitles || [], subsPick, $("subsLabel"), $("subsList"));
 }
 
 function renderSingle() {

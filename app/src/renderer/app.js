@@ -2059,29 +2059,7 @@ function subsControl(tracks, picked) {
   const label = el("span", "subs-label");
   sum.append(arrow, label, el("span", "subs-hint", "Video formats only"));
   const list = el("div", "subs-list");
-  const updateSummary = () => {
-    const names = tracks.filter((t) => picked.has(t.id)).map((t) => (t.auto ? `${t.name} (auto)` : t.name));
-    label.replaceChildren("Subtitles: ", el("b", "", names.length ? names.join(", ") : "None"));
-  };
-  let autoShown = false;
-  for (const t of tracks) {
-    if (t.auto && !autoShown) {
-      autoShown = true;
-      list.append(el("div", "subs-group", "Auto-generated"));
-    }
-    const row = el("label", "subs-item");
-    const cb = el("input");
-    cb.type = "checkbox";
-    cb.checked = picked.has(t.id);
-    cb.onchange = () => {
-      if (cb.checked) picked.add(t.id);
-      else picked.delete(t.id);
-      updateSummary();
-    };
-    row.append(cb, el("span", "", t.name));
-    list.append(row);
-  }
-  updateSummary();
+  fillSubs(tracks, picked, label, list);
   box.append(sum, list);
   return box;
 }

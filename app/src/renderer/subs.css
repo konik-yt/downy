@@ -1,0 +1,21 @@
+/* The subtitle languages of a video, in the main window and the confirm window. Loaded after each window's
+   own styles, so the check boxes undo what .composer input sets for the link field. */
+.subs { border-radius: 12px; border: 1px solid var(--line); background: var(--inset-glass); }
+.subs[open] { border-color: var(--line-accent); }
+.subs-sum { display: flex; align-items: center; gap: 8px; padding: 8px 12px; cursor: pointer; list-style: none; font-size: 13px; color: var(--muted); user-select: none; }
+.subs-sum::-webkit-details-marker { display: none; }
+.subs-arrow { position: relative; width: 12px; height: 12px; flex: none; }
+.subs-arrow::before {
+  content: ""; position: absolute; left: 2px; top: 3px; width: 5px; height: 5px;
+  border: solid var(--muted); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); transition: transform .15s;
+}
+.subs[open] .subs-arrow::before { transform: rotate(45deg); top: 2px; left: 3px; }
+.subs-label { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.subs-label b { color: var(--text-soft); font-weight: 500; }
+.subs-list { overflow-y: auto; padding: 4px 0 6px; border-top: 1px solid var(--line-soft); }
+.subs-list::-webkit-scrollbar { width: 8px; }
+.subs-list::-webkit-scrollbar-thumb { background: var(--accent-border); border-radius: 8px; border: 2px solid #0000; background-clip: padding-box; }
+.subs-group { padding: 6px 12px 2px; font-size: 11.5px; font-weight: 500; color: var(--faint); }
+.subs-item { display: flex; align-items: center; gap: 8px; padding: 4px 12px; font-size: 13px; color: var(--text-soft); cursor: pointer; }
+.subs-item:hover { background: var(--accent-hover-subtle); }
+.subs-item input { width: 15px; height: 15px; flex: none; margin: 0; padding: 0; accent-color: var(--accent); cursor: pointer; }
