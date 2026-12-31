@@ -63,7 +63,7 @@ The sync commit is `cdf49de`. At that commit the model matches the code in the t
 
 | Model | Code |
 | --- | --- |
-| `Schedule` operator, `Starts`, `Units`, `Slots`, `Fits`, `Busy`, `Waiting` | `schedule()`, `queue()`, `activeCount()`, and the synchronous part of `start()` in manager.js. `queue()` holds only "queued" jobs, which the `Waiting` operator says |
+| `Schedule` operator, `Starts`, `Units`, `Slots`, `Fits`, `Busy`, `Waiting` | `schedule()`, `queue()`, and the synchronous part of `start()` in manager.js. `queue()` holds only "queued" jobs, which the `Waiting` operator says |
 | `CookiesAfter`, `PartsAfter` | `cleanup()` in manager.js |
 | `Commit` | `commit()` and `prepare()`, which sets the status "scheduled" and `job.onSchedule` for `custom.schedule` |
 | `CommitBatch` | `commitBatch()` with mode "one" and one `custom.schedule` for the whole batch |
