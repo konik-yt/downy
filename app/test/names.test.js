@@ -16,7 +16,6 @@ test("batchName names a single file after its extension is removed", () => {
   assert.deepEqual(batchName([{ title: "Movie.mkv" }]), {
     label: "Movie",
     cut: 0,
-    named: true,
   });
 });
 
@@ -27,7 +26,6 @@ test("batchName uses the shared name for numbered parts", () => {
   ]), {
     label: "Game",
     cut: 5,
-    named: true,
   });
 });
 
@@ -39,7 +37,6 @@ test("batchName falls back when files do not share a useful name", () => {
   ]), {
     label: "Batch of 3",
     cut: 0,
-    named: false,
   });
 });
 
@@ -50,6 +47,5 @@ test("batchName falls back when the shared part name is shorter than three chara
   ]), {
     label: "Batch of 2",
     cut: 0,
-    named: false,
   });
 });
