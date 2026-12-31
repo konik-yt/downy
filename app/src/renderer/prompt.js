@@ -481,21 +481,9 @@ function update(next) {
   }
 }
 
-function formatScheduleStart(s) {
-  if (!s) return "";
-  let ts = s.next;
-  if (!Number.isFinite(ts) && typeof s.start === "string") {
-    const [h, m] = s.start.split(":").map(Number);
-    const d = new Date();
-    d.setHours(h || 0, m || 0, 0, 0);
-    ts = d.getTime();
-  }
-  return Number.isFinite(ts) ? new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
-}
-
 function applyScheduleLabel(s) {
-  const time = formatScheduleStart(s);
-  const label = time ? `Add to the schedule. Starts at ${time}` : "Add to the schedule";
+  const at = new Date(s.next).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const label = `Add to the schedule. Starts ${s.running ? "now" : `at ${at}`}`;
   $("schedule").title = label;
   $("schedule").setAttribute("aria-label", label);
 }
@@ -551,7 +539,7 @@ function fit() {
   downy.onPrompt(update);
   downy.onSchedule(applyScheduleLabel);
   downy.getSchedule().then((r) => {
-    if (r.ok && r.data) applyScheduleLabel(r.data);
+    if (r.ok) applyScheduleLabel(r.data);
   });
 
   $("name").addEventListener("input", () => (nameEdited = true));
