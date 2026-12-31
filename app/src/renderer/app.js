@@ -2006,7 +2006,7 @@ function renderDupe(p) {
   const { url, dupe } = state.picker;
   const head = el("div", "pick-head");
   const txt = el("div");
-  txt.append(el("div", "pick-title", dupe.title), el("div", "pick-sub", size(dupe.size) || "Size unknown"));
+  txt.append(el("div", "pick-title", dupe.title), el("div", "pick-sub", dupe.size ? size(dupe.size) : "Size unknown"));
   head.append(el("span", "ft-tile", (dupe.ext || "file").toUpperCase().slice(0, 4)), txt);
   const again = el("button", "btn primary", "Download again");
   const cancel = el("button", "btn ghost", "Cancel");
