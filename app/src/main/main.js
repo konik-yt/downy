@@ -22,6 +22,7 @@ const { ListDelta } = require("./delta");
 const { ChecksumCheck } = require("./checksum");
 
 const ASSETS = path.join(__dirname, "..", "renderer", "assets");
+const WEB_PREFERENCES = { preload: path.join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false, sandbox: true };
 
 app.setAppUserModelId("dev.downy.app");
 if (testVar("DOWNY_USER_DATA")) app.setPath("userData", testVar("DOWNY_USER_DATA"));
@@ -66,12 +67,7 @@ if (!app.requestSingleInstanceLock()) {
       backgroundColor: "#000000",
       title: "Downy",
       icon: icon("icon.png"),
-      webPreferences: {
-        preload: path.join(__dirname, "preload.js"),
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: true,
-      },
+      webPreferences: WEB_PREFERENCES,
     });
     win.removeMenu();
     // A new or reloaded page has no rows yet, so the next update sends all of them.
@@ -141,12 +137,7 @@ if (!app.requestSingleInstanceLock()) {
       show: false,
       title: "Downy",
       icon: icon("icon.png"),
-      webPreferences: {
-        preload: path.join(__dirname, "preload.js"),
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: true,
-      },
+      webPreferences: WEB_PREFERENCES,
     });
     countdownWin.removeMenu();
     countdownWin.loadFile(path.join(__dirname, "..", "renderer", "countdown.html"));
@@ -160,11 +151,6 @@ if (!app.requestSingleInstanceLock()) {
       countdownWin = null;
       scheduler.cancelCountdown();
     });
-  }
-
-  function closeCountdown() {
-    if (!countdownWin) return;
-    countdownWin.close();
   }
 
   function show(focusId) {
@@ -339,35 +325,30 @@ if (!app.requestSingleInstanceLock()) {
       if (view.countdown) {
         openCountdown();
         countdownWin?.webContents.send("schedule", view);
-      } else {
-        countdownWin?.webContents.send("schedule", view);
-        closeCountdown();
-      }
+      } else countdownWin?.close();
       applyLogin();
     });
     scheduler.start();
+    const notify = (title, body, onClick) => {
+      if (!settings.get().notify || !Notification.isSupported()) return;
+      const n = new Notification({ title, body, icon: path.join(ASSETS, "icon.png") });
+      n.on("click", onClick);
+      n.show();
+    };
     // Files in a batch get one notification when the batch ends, not one each.
     manager.on("finished", (d) => {
-      if (d.batch || !settings.get().notify || !Notification.isSupported()) return;
+      if (d.batch) return;
       // A folder the user picked outside the download folder ("Other") goes by its own name.
       const where = d.dir === "Other" ? path.basename(path.dirname(d.filepath)) : (d.dir || d.folder).replace(/\//g, " / ");
       const body = [d.title, `Saved to ${where}`, d.note].filter(Boolean).join("\n");
-      const n = new Notification({ title: "Download saved", body, icon: path.join(ASSETS, "icon.png") });
-      n.on("click", () => reveal(d.id));
-      n.show();
+      notify("Download saved", body, () => reveal(d.id));
     });
     manager.on("failed", (d) => {
-      if (d.batch || !settings.get().notify || !Notification.isSupported()) return;
-      const n = new Notification({ title: "Download failed", body: `${d.title}\n${d.error}`, icon: path.join(ASSETS, "icon.png") });
-      n.on("click", () => show(d.id));
-      n.show();
+      if (!d.batch) notify("Download failed", `${d.title}\n${d.error}`, () => show(d.id));
     });
     manager.on("batch-finished", (b) => {
-      if (!settings.get().notify || !Notification.isSupported()) return;
       const body = [`${b.saved} saved`, b.failed ? `${b.failed} failed` : ""].filter(Boolean).join(", ");
-      const n = new Notification({ title: `Batch of ${b.count} finished`, body, icon: path.join(ASSETS, "icon.png") });
-      n.on("click", () => show(manager.batchJobs(b.id)[0]?.id));
-      n.show();
+      notify(`Batch of ${b.count} finished`, body, () => show(manager.batchJobs(b.id)[0]?.id));
     });
     settings.on("change", (next) => {
       applyLogin();
@@ -381,7 +362,7 @@ if (!app.requestSingleInstanceLock()) {
       await startServer({ manager, cache, settings, tools, prompts, token: extension.token, extensionVersion: extension.version, actions: { show, reveal, extensionSeen, playlist: showPlaylist, grab: showGrab } });
     } catch (e) {
       dialog.showErrorBox("Downy could not start its helper",
-        `Port ${PORT} is in use. If the old Python helper is running, close it (end pythonw.exe in Task Manager) and start Downy again.\n\n${e.message}`);
+        `The Chrome extension and the downy command can't reach Downy. If another program uses port ${PORT}, close it and start Downy again.\n\n${e.message}`);
     }
     manager.schedule();
     updater.start();
@@ -404,7 +385,7 @@ if (!app.requestSingleInstanceLock()) {
   async function saveForExit() {
     quitting = true;
     scheduler?.close();
-    closeCountdown();
+    countdownWin?.close();
     // A restart for an update picks the running downloads up again once the new version starts.
     await manager?.shutdown({ resume: restartForUpdate });
     tray?.destroy();
