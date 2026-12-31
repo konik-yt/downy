@@ -856,6 +856,7 @@
   });
 
   window.addEventListener("pointerup", () => { dragMode = null; });
+  window.addEventListener("pointercancel", () => { dragMode = null; });
 
   function handleTrimKey(which, e) {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
