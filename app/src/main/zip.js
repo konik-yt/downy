@@ -315,25 +315,25 @@ function checker(e) {
   });
 }
 
-async function readExact(fh, buf, length, pos) {
+async function readExact(fh, length, pos) {
+  const buf = Buffer.allocUnsafe(length);
   let off = 0;
   while (off < length) {
     const { bytesRead } = await fh.read(buf, off, length - off, pos + off);
-    if (!bytesRead) break;
+    if (!bytesRead) throw damaged();
     off += bytesRead;
   }
-  return off;
+  return buf;
 }
 
-async function unpack(e, run, file, signal, fh) {
+async function unpack(e, run, file, signal, fh, flag = "wx") {
   if (signal?.aborted) throw signal.reason || Object.assign(new Error("The operation was aborted"), { name: "AbortError" });
   const at = e.offset - run.offset;
+  if (run.size - at < 30) throw new Error(`${e.name} is damaged in the archive`);
   if (e.csize <= DIRECT_MAX && e.size <= DIRECT_MAX) {
     // Read the local header and compressed payload in a single pread when the header fits in 256 bytes.
     const want = Math.min(run.size - at, 30 + 256 + e.csize);
-    if (want < 30) throw new Error(`${e.name} is damaged in the archive`);
-    const chunk = Buffer.allocUnsafe(want);
-    await readExact(fh, chunk, want, at);
+    const chunk = await readExact(fh, want, at);
     if (chunk.readUInt32LE(0) !== SIG.local) throw new Error(`${e.name} is damaged in the archive`);
     const headerLen = 30 + chunk.readUInt16LE(26) + chunk.readUInt16LE(28);
     const start = at + headerLen;
@@ -344,8 +344,7 @@ async function unpack(e, run, file, signal, fh) {
     } else if (headerLen + e.csize <= want) {
       raw = chunk.subarray(headerLen, headerLen + e.csize);
     } else {
-      raw = Buffer.allocUnsafe(e.csize);
-      await readExact(fh, raw, e.csize, start);
+      raw = await readExact(fh, e.csize, start);
     }
     let out;
     if (!e.csize) {
@@ -365,11 +364,10 @@ async function unpack(e, run, file, signal, fh) {
     if (out.length > e.size) throw new Error(`${e.name} is damaged in the archive: it is bigger than the archive says`);
     if (out.length < e.size) throw new Error(`${e.name} is damaged in the archive: it is smaller than the archive says`);
     if (zlib.crc32(out) !== e.crc) throw new Error(`${e.name} is damaged in the archive: its checksum does not match`);
-    await fs.promises.writeFile(file, out, { flag: "wx", signal });
+    await fs.promises.writeFile(file, out, { flag, signal });
     return;
   }
-  const head = Buffer.allocUnsafe(30);
-  await readExact(fh, head, 30, at);
+  const head = await readExact(fh, 30, at);
   if (head.readUInt32LE(0) !== SIG.local) throw new Error(`${e.name} is damaged in the archive`);
   // The local header's extra field can differ in length from the one in the directory.
   const start = at + 30 + head.readUInt16LE(26) + head.readUInt16LE(28);
@@ -377,7 +375,7 @@ async function unpack(e, run, file, signal, fh) {
   const steps = e.csize
     ? [fs.createReadStream(run.path, { start, end: start + e.csize - 1, highWaterMark: 256 * 1024 }), ...(e.method === DEFLATE ? [zlib.createInflateRaw()] : [])]
     : [Readable.from([])];
-  await pipeline([...steps, checker(e), fs.createWriteStream(file, { flags: "wx", highWaterMark: 256 * 1024 })], { signal });
+  await pipeline([...steps, checker(e), fs.createWriteStream(file, { flags: flag, highWaterMark: 256 * 1024 })], { signal });
 }
 
 // Unpacks a zip job's entries from its downloaded runs into dir and returns where they went:

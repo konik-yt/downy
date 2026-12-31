@@ -205,3 +205,16 @@ test("extract stops on a bad checksum or a file bigger than it says, and leaves 
     assert.deepEqual(fs.readdirSync(out), [], "the half-made folder is removed");
   }
 });
+
+test("extract refuses an archive part that is shorter than it should be", async (t) => {
+  for (const size of [100, 600 * 1024]) { // read in one go, and streamed
+    const { work, job } = await runJob(t, [{ name: "a.bin", data: randomBytes(size) }], [0]);
+    const out = path.join(work, "out");
+    fs.mkdirSync(out);
+    fs.truncateSync(job.streams[0].path, 20);
+    await assert.rejects(extract(job, { dir: out, signal: new AbortController().signal, place: place() }), /ZIP archive is damaged/);
+    job.streams[0].size = 20;
+    await assert.rejects(extract(job, { dir: out, signal: new AbortController().signal, place: place() }), /damaged in the archive/);
+    assert.deepEqual(fs.readdirSync(out), []);
+  }
+});
