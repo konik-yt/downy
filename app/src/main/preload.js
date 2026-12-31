@@ -45,7 +45,6 @@ contextBridge.exposeInMainWorld("downy", {
   retryBatch: call("batch:retry"),
   cancelBatch: call("batch:cancel"),
   dismissBatch: call("batch:dismiss"),
-  clear: call("clear"),
   openFile: call("open-file"),
   reveal: call("reveal"),
   openFolder: call("open-folder"),
