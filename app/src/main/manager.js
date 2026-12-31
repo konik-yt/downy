@@ -530,14 +530,7 @@ class Manager extends EventEmitter {
   }
 
   list() {
-    if (this._orderDirty) {
-      this._sortedJobs = [...this.jobs.values()].sort((a, b) => b.created - a.created);
-      this._orderDirty = false;
-    }
-    const jobs = this._sortedJobs;
-    const out = new Array(jobs.length);
-    for (let i = 0; i < jobs.length; i++) out[i] = this._publicCached(jobs[i]);
-    return out;
+    return this.listRecent(this.jobs.size);
   }
 
   listRecent(limit) {
@@ -992,11 +985,7 @@ class Manager extends EventEmitter {
     const checked = await eachLimited(links, 6, (l) => this.draftFile({ url: l.url, referrer, userAgent, cookies: cookieFor(l.url) }));
     const drafts = checked.filter((r) => r.ok).map((r) => r.value);
     const failed = checked.flatMap((r, i) => (r.ok ? [] : [{ name: links[i].name || links[i].url, error: r.error }]));
-    if (!drafts.length && failed.length) {
-      throw new Error(failed.length === 1 ? failed[0].error : `None of the ${failed.length} links could be downloaded. The first one says: ${failed[0].error}`);
-    }
-    const { batch } = this.commitBatch(drafts, { schedule }, "all");
-    return { batch, added: drafts.length, failed };
+    return this._commitChecked(drafts, failed, schedule);
   }
 
   // Links picked in the paste picker: [{ url, name, kind, videoId, thumbnail }]. A YouTube video is drafted
@@ -1020,6 +1009,11 @@ class Manager extends EventEmitter {
       if (r.ok) drafts.push(r.value);
       else failed.push({ name: l.name || l.url, error: r.error });
     }
+    return this._commitChecked(drafts, failed, schedule);
+  }
+
+  // Adds the links that passed the check as one batch, or says why none did.
+  _commitChecked(drafts, failed, schedule) {
     if (!drafts.length && failed.length) {
       throw new Error(failed.length === 1 ? failed[0].error : `None of the ${failed.length} links could be downloaded. The first one says: ${failed[0].error}`);
     }
@@ -1064,9 +1058,9 @@ class Manager extends EventEmitter {
     this.schedule();
   }
 
-  pauseAll() {
+  _pauseJobs(jobs) {
     let any = false;
-    for (const j of this.jobs.values()) {
+    for (const j of jobs) {
       if (j.status === "queued" || j.status === "downloading") {
         this._pauseJob(j);
         any = true;
@@ -1078,20 +1072,23 @@ class Manager extends EventEmitter {
     }
   }
 
-  // Paused files join the line in the order they had.
-  resumeAll() {
-    const paused = [];
-    let order = 0;
-    for (const j of this.jobs.values()) {
-      if (j.order > order) order = j.order;
-      if (j.status === "paused") paused.push(j);
-    }
-    if (!paused.length) return;
-    paused.sort(byOrder);
-    for (const j of paused) this._resumeJob(j, ++order);
+  // Puts the jobs at the end of the line in the order given.
+  _resumeJobs(jobs) {
+    if (!jobs.length) return;
+    let order = this.lastOrder();
+    for (const j of jobs) this._resumeJob(j, ++order);
     this.save();
     this.changed();
     this.schedule();
+  }
+
+  pauseAll() {
+    this._pauseJobs(this.jobs.values());
+  }
+
+  // Paused files join the line in the order they had.
+  resumeAll() {
+    this._resumeJobs([...this.jobs.values()].filter((j) => j.status === "paused").sort(byOrder));
   }
 
   // ------------------------------------------------------------ speed limit
@@ -1266,38 +1263,16 @@ class Manager extends EventEmitter {
   }
 
   pauseBatch(id) {
-    let any = false;
-    for (const j of this.batchJobs(id)) {
-      if (j.status === "queued" || j.status === "downloading") {
-        this._pauseJob(j);
-        any = true;
-      }
-    }
-    if (any) {
-      this.save();
-      this.changed();
-    }
+    this._pauseJobs(this.batchJobs(id));
   }
 
   // Paused files go back in line in batch order.
   resumeBatch(id) {
-    const jobs = this.batchJobs(id).filter((j) => j.status === "paused");
-    if (!jobs.length) return;
-    let order = this.lastOrder();
-    for (const j of jobs) this._resumeJob(j, ++order);
-    this.save();
-    this.changed();
-    this.schedule();
+    this._resumeJobs(this.batchJobs(id).filter((j) => j.status === "paused"));
   }
 
   retryBatch(id) {
-    const jobs = this.batchJobs(id).filter((j) => j.status === "error");
-    if (!jobs.length) return;
-    let order = this.lastOrder();
-    for (const j of jobs) this._resumeJob(j, ++order);
-    this.save();
-    this.changed();
-    this.schedule();
+    this._resumeJobs(this.batchJobs(id).filter((j) => j.status === "error"));
   }
 
   _cancelJob(j) {
@@ -1382,17 +1357,7 @@ class Manager extends EventEmitter {
   // scope "done" clears finished downloads, "failed" clears failed and cancelled ones, anything else clears both.
   clearFinished(scope) {
     const match = scope === "done" ? (s) => s === "done" : scope === "failed" ? (s) => s === "error" || s === "cancelled" : (s) => FINISHED.has(s);
-    let removed = false;
-    for (const [id, j] of this.jobs) {
-      if (!match(j.status)) continue;
-      this.jobs.delete(id);
-      this._unindexJob(j);
-      this.cleanup(j);
-      removed = true;
-    }
-    if (removed) this._orderDirty = true;
-    this.save();
-    this.changed();
+    this.remove([...this.jobs.values()].filter((j) => match(j.status)).map((j) => j.id));
   }
 
   // With resume, downloads that were running come back queued instead of paused.
