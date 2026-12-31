@@ -69,7 +69,7 @@
           <option value="largest">Largest</option>
         </select>
       </label>
-      <div class="search" id="searchBox">
+      <div class="search">
         <input id="search" type="search" placeholder="Search finished files" aria-label="Search finished files" spellcheck="false" autocomplete="off">
         <button type="button" id="searchClear" aria-label="Clear search" data-icon="x" hidden></button>
       </div>
@@ -86,10 +86,10 @@
       <div class="picker" id="picker" hidden></div>
     </form>
 
-    <section class="list-wrap" id="listWrap" aria-label="Downloads">
+    <section class="list-wrap" aria-label="Downloads">
       <div class="list" id="list"></div>
       <p class="list-empty" id="listEmpty" hidden></p>
-      <div class="list-more" id="listMore" hidden></div>
+      <div id="listMore" hidden></div>
     </section>
 
     <div class="foot" id="foot" hidden></div>
@@ -297,7 +297,7 @@
             <label class="field">
               <span class="field-text">
                 <span class="field-label">Start with Windows</span>
-                <span class="field-help" id="loginHelp">Starts in the tray when you sign in</span>
+                <span class="field-help">Starts in the tray when you sign in</span>
               </span>
               <input type="checkbox" class="switch" name="openAtLogin">
             </label>
@@ -365,7 +365,7 @@
   <div class="modal-inner">
     <img class="welcome-logo" src="assets/icon.png" alt="" width="44" height="44">
 
-    <section class="welcome-step" id="stepFolder">
+    <section id="stepFolder">
       <p class="step-count" id="folderStepCount">Step 1 of 2</p>
       <h2 id="welcomeTitle">Welcome to Downy</h2>
       <p class="welcome-sub">Choose where Downy saves your downloads. You can change this later in Settings.</p>
@@ -383,7 +383,7 @@
       </div>
     </section>
 
-    <section class="welcome-step" id="stepTools" hidden>
+    <section id="stepTools" hidden>
       <p class="step-count" id="toolsStepCount">Step 2 of 3</p>
       <h2 id="toolsTitle">Install the download tools</h2>
       <p class="welcome-sub">Downy uses yt-dlp to read videos, ffmpeg to join video and audio, and Deno to solve YouTube's player checks. Downy installs the ones you don't have with winget, the package manager built into Windows. This takes a minute or two.</p>
@@ -396,7 +396,7 @@
       </div>
     </section>
 
-    <section class="welcome-step" id="stepExtension" hidden>
+    <section id="stepExtension" hidden>
       <p class="step-count" id="extStepCount">Step 2 of 2</p>
       <h2 id="extTitle">Add Downy to Chrome</h2>
       <p class="welcome-sub" id="extSub">The extension puts a Download button on YouTube videos and hands Chrome downloads to Downy. Chrome only lets you add it by hand, which takes a minute.</p>
@@ -441,7 +441,7 @@
     </div>
     <div class="limit-actions">
       <button type="button" class="btn ghost" id="limitClear">No limit</button>
-      <button type="submit" class="btn primary" id="limitApply">Apply</button>
+      <button type="submit" class="btn primary">Apply</button>
     </div>
   </form>
 </dialog>
