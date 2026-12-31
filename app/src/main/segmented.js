@@ -134,20 +134,34 @@ async function probe(st, signal) {
  * speed limit holds the connection back without touching the segments.
  */
 async function downloadStream(st, opts) {
+  try {
+    await transfer(st, opts);
+  } catch (e) {
+    // fetch has an abort error of its own, which callers do not know.
+    throw opts.signal.aborted ? new AbortError() : e;
+  }
+}
+
+async function transfer(st, opts) {
   const { signal } = opts;
   let refreshing = null;
-  const refresh = () => (refreshing ??= opts.refresh().finally(() => setTimeout(() => (refreshing = null), 5000)));
+  // Connections that are refused together share one fresh link. A failed try is not kept, so the next one asks again.
+  const refresh = () => (refreshing ??= opts.refresh().then(
+    () => void setTimeout(() => (refreshing = null), 5000).unref(),
+    (e) => {
+      refreshing = null;
+      throw e;
+    },
+  ));
 
   if (!st.size || st.ranges === undefined) {
     let info;
     try {
       info = await probe(st, signal);
     } catch (e) {
-      if (signal.aborted) throw new AbortError();
-      if (e.status === 403 || e.status === 410) {
-        await refresh();
-        info = await probe(st, signal);
-      } else throw e;
+      if (e.status !== 403 && e.status !== 410) throw e;
+      await refresh();
+      info = await probe(st, signal);
     }
     st.ranges = info.ranges;
     if (info.size) {
@@ -334,8 +348,9 @@ function runWorkers(st, fh, opts) {
               }
               return die(new Error(`The server answered ${res.status}`));
             }
-            if (++attempts > 3) throw Object.assign(new Error("YouTube refused the download link. Try again later."), { retry: false });
+            if (attempts >= 3) throw Object.assign(new Error("YouTube refused the download link. Try again later."), { retry: false });
             await refresh();
+            attempts++;
             continue;
           }
           if (res.status !== 206) {
@@ -432,9 +447,7 @@ async function single(st, { signal, onBytes, throttle }) {
       if (tp) await tp;
     }
   } catch (e) {
-    if (writeError) throw writeError;
-    if (signal.aborted) throw new AbortError();
-    throw e;
+    throw writeError || e;
   } finally {
     if (reader) {
       if (!ended) reader.cancel().catch(() => {});

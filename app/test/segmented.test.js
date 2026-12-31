@@ -125,6 +125,44 @@ test("downloadStream stops with AbortError when paused", async (t) => {
   await assert.rejects(downloadStream(st, opts({ signal: ctrl.signal })), AbortError);
 });
 
+test("downloadStream asks for a fresh link again after a try that failed", async (t) => {
+  const body = randomBytes(1000);
+  const { base } = await fileServer(t, { "/old": { body: Buffer.alloc(0) }, "/new": { body } }, { deny: (req) => req.url === "/old" });
+  const st = { ...stream(tempDir(t), `${base}/old`), size: body.length, ranges: true };
+  let asked = 0;
+  await downloadStream(st, opts({
+    connections: 1,
+    refresh: async () => {
+      if (++asked < 2) throw new Error("yt-dlp timed out");
+      st.url = `${base}/new`;
+    },
+  }));
+  assert.equal(asked, 2);
+  assert.ok(fs.readFileSync(st.path).equals(body));
+});
+
+test("downloadStream sends its own Range and Accept-Encoding, however the stream spells those headers", async (t) => {
+  const body = randomBytes(1000);
+  const { base, log } = await fileServer(t, { "/v": { body } });
+  const st = { ...stream(tempDir(t), `${base}/v`), headers: { "accept-encoding": "gzip", range: "bytes=5-6" } };
+  await downloadStream(st, opts());
+  assert.deepEqual(log.map((r) => [r.range, r.headers["accept-encoding"]]), [["bytes=0-0", "identity"], ["bytes=0-999", "identity"]]);
+});
+
+test("a pause while the server has not answered yet is an AbortError at every step", async (t) => {
+  for (const known of [true, false]) { // the one plain request, and the probe after a fresh link
+    const { base, asked } = await fileServer(t, { "/old": { body: Buffer.alloc(1) }, "/v": { body: randomBytes(10), hold: true } }, { deny: (req) => req.url === "/old" });
+    const st = stream(tempDir(t), known ? `${base}/v` : `${base}/old`);
+    if (known) Object.assign(st, { size: 10, ranges: false });
+    const ctrl = new AbortController();
+    const run = downloadStream(st, opts({ signal: ctrl.signal, refresh: async () => (st.url = `${base}/v`) }));
+    run.catch(() => {});
+    await asked("/v");
+    ctrl.abort();
+    await assert.rejects(run, AbortError);
+  }
+});
+
 // A server for one file whose answers the test writes itself.
 async function rawServer(t, onRequest) {
   const http = require("http");
