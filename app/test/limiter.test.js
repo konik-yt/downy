@@ -7,11 +7,9 @@ const { Limiter, tightest } = require("../src/main/limiter");
 const { downloadStream, streamDone, AbortError } = require("../src/main/segmented");
 const { Manager } = require("../src/main/manager");
 const { Settings } = require("../src/main/settings");
-const { tempDir, fileServer, randomBytes } = require("./helpers");
+const { tempDir, fileServer, randomBytes, sleep } = require("./helpers");
 
 const MB = 1024 * 1024;
-
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const pending = (p) => Promise.race([p.then(() => false), sleep(0).then(() => true)]);
 
@@ -104,8 +102,7 @@ test("tightest picks the smallest rate that is set", () => {
 // ---------------------------------------------------------------- settings
 
 test("the speed limit is off by default, and its size is kept between 1 KB/s and 1 TB/s", (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "downy-limit-settings-"));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t);
   const s = new Settings(dir);
   assert.equal(s.get().limitOn, false);
   assert.equal(s.get().speedLimit, 5 * MB);

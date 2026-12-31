@@ -4,11 +4,9 @@ const fs = require("fs");
 const path = require("path");
 const { Limiter } = require("../src/main/limiter");
 const { downloadStream } = require("../src/main/segmented");
-const { tempDir, fileServer, randomBytes } = require("./helpers");
+const { tempDir, fileServer, randomBytes, sleep } = require("./helpers");
 
 const MB = 1024 * 1024;
-
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 test("setRate mid-download does not restart segments or fetch any byte twice", async (t) => {
   const body = randomBytes(28 * MB + 123);
