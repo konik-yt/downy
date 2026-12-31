@@ -16,12 +16,11 @@ const JOINED = 0.98;
 // Not fs.promises.realpath, which turns the letter of a mapped network drive into its share.
 const realpath = promisify(fs.realpath);
 const UNITS = ["B", "KB", "MB", "GB", "TB"];
+// What ffmpeg and yt-dlp print when the drive is full.
 const FULL_RE = /no space left on device|\[Errno 28\]|\[WinError 112\]/i;
 
-// What ffmpeg and yt-dlp print when the drive is full.
-const saysFull = (text) => FULL_RE.test(text);
 // The error of a tool that failed. output is all it printed, since the last line often leaves out the cause.
-const toolError = (message, output) => Object.assign(new Error(message), saysFull(output) ? { code: "ENOSPC" } : {});
+const toolError = (message, output) => Object.assign(new Error(message), FULL_RE.test(output) ? { code: "ENOSPC" } : {});
 const isFull = (err) => err?.code === "ENOSPC" || err?.cause?.code === "ENOSPC";
 
 const unitOf = (n) => {
