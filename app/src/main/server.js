@@ -60,9 +60,9 @@ function startServer({ manager, cache, settings, tools, prompts, actions, token,
     res.end(body);
   };
 
-  // Resolves null when the body is too big or the request breaks off.
+  // Resolves null when the body is too big or the request breaks off. An empty body counts as {}.
   // Buffers are joined before decoding so a character split across chunks stays whole.
-  const readBody = (req) => new Promise((resolve) => {
+  const readBody = (req) => new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
     let settled = false;
@@ -81,10 +81,9 @@ function startServer({ manager, cache, settings, tools, prompts, actions, token,
     req.on("end", () => {
       try {
         const v = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
-        done(v && typeof v === "object" ? v : {});
-      } catch {
-        done({});
-      }
+        if (v && typeof v === "object" && !Array.isArray(v)) return done(v);
+      } catch {}
+      reject(new Error("The request body must be a JSON object"));
     });
     req.on("close", () => done(null));
     req.on("error", () => done(null));
@@ -167,6 +166,7 @@ function startServer({ manager, cache, settings, tools, prompts, actions, token,
       }
       const data = await readBody(req);
       if (!data) {
+        if (req.destroyed) return;
         res.writeHead(413, { Connection: "close" });
         return res.end();
       }

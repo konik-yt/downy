@@ -276,12 +276,18 @@ test("control calls reach the manager with a string id", async (t) => {
   assert.deepEqual(calls.at(-1), ["reveal", "a", false]);
 });
 
-test("a body over 1 MB is refused and bad JSON counts as empty", async (t) => {
-  const { ext } = await start(t);
+test("a body over 1 MB or that is not a JSON object is refused", async (t) => {
+  const { ext, cli, calls } = await start(t, { manager: { jobs: new Map() } });
   const big = await ext("/api/pause", { method: "POST", body: JSON.stringify({ id: "x".repeat(1.2e6) }) });
   assert.equal(big.status, 413);
-  const bad = await ext("/api/formats", { method: "POST", body: "{nope" });
-  assert.equal(bad.status, 400);
+  for (const body of ['{"status":"done', '"done"', "[]", "null"]) {
+    const bad = await cli("/api/cli/clear", { body });
+    assert.equal(bad.status, 400, body);
+    assert.match(bad.json.error, /JSON object/);
+  }
+  assert.deepEqual(calls.filter((c) => c[0] === "manager.clearFinished"), []);
+  // The CLI and scripts may leave the body out.
+  assert.equal((await cli("/api/cli/clear")).status, 200);
   assert.equal((await ext("/api/pause", { method: "PUT", body: {} })).status, 405);
 });
 
