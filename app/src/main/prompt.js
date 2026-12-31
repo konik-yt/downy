@@ -194,8 +194,10 @@ class Prompts {
       // For testing, like the main window: a script to run in the window, then a screenshot.
       if (testVar("DOWNY_SCREENSHOT")) {
         setTimeout(async () => {
+          if (win.isDestroyed()) return;
           if (testVar("DOWNY_PROMPT_EVAL")) await win.webContents.executeJavaScript(testVar("DOWNY_PROMPT_EVAL")).catch(() => {});
           await new Promise((r) => setTimeout(r, 600));
+          if (win.isDestroyed()) return;
           const img = await win.webContents.capturePage();
           require("fs").writeFileSync(`${testVar("DOWNY_SCREENSHOT")}-prompt-${box.entries[0]?.id}.png`, img.toPNG());
         }, 1200);

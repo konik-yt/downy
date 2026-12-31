@@ -81,16 +81,20 @@ if (!app.requestSingleInstanceLock()) {
       if (!startHidden || (!startTray && !settings.get().onboarded)) win.show(); // the first run always shows the welcome screen
     });
     if (testVar("DOWNY_SCREENSHOT")) {
+      const page = win.webContents;
       const shoot = async (n) => {
-        const img = await win.webContents.capturePage();
+        const img = await page.capturePage();
         fs.writeFileSync(`${testVar("DOWNY_SCREENSHOT")}-${n}.png`, img.toPNG());
       };
       let n = 0;
-      win.webContents.on("console-message", (e) => console.log("[renderer]", e.message));
-      win.webContents.once("did-finish-load", () => {
-        if (testVar("DOWNY_EVAL")) setTimeout(() => win.webContents.executeJavaScript(testVar("DOWNY_EVAL")), 800);
-        setTimeout(() => shoot(n++), 1500);
-        setInterval(() => shoot(n++), Number(testVar("DOWNY_SCREENSHOT_EVERY") || 4000));
+      page.on("console-message", (e) => console.log("[renderer]", e.message));
+      page.once("did-finish-load", () => {
+        const timers = [
+          setTimeout(() => shoot(n++), 1500),
+          setInterval(() => shoot(n++), Number(testVar("DOWNY_SCREENSHOT_EVERY")) || 4000),
+        ];
+        if (testVar("DOWNY_EVAL")) timers.push(setTimeout(() => page.executeJavaScript(testVar("DOWNY_EVAL")), 800));
+        win?.once("closed", () => timers.forEach(clearTimeout)); // clears the interval too
       });
     }
     win.on("close", (e) => {
