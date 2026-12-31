@@ -1,12 +1,10 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("fs");
-const os = require("os");
 const path = require("path");
 const { once } = require("events");
-const { Manager } = require("../src/main/manager");
-const tools = require("../src/main/tools");
 const { fileServer, randomBytes } = require("./helpers");
+const { manager, savedRows, fakeFfmpeg, until } = require("./manager-helpers");
 
 // Videos the fake YouTube knows. Each has video files at its heights and one audio file.
 const VIDEOS = {
@@ -42,11 +40,10 @@ function info(base, id) {
 }
 
 // `hold()` keeps every format lookup waiting until the function it returns is called.
-function setup(t, base, { saved, root, settings } = {}) {
-  root ||= fs.mkdtempSync(path.join(os.tmpdir(), "downy-playlist-"));
-  const values = { downloadDir: path.join(root, "Downy"), connections: 4, maxActive: 3, organize: true, ...settings };
+function setup(t, base, { root } = {}) {
   const gets = [];
   let held = null;
+  let release = () => {};
   const cache = {
     get: async (url) => {
       gets.push(url);
@@ -56,20 +53,9 @@ function setup(t, base, { saved, root, settings } = {}) {
       return { info: info(base, id), file: "" };
     },
   };
-  const dataDir = path.join(root, "data");
-  if (saved) {
-    fs.mkdirSync(dataDir, { recursive: true });
-    fs.writeFileSync(path.join(dataDir, "downloads.json"), JSON.stringify(saved));
-  }
-  const m = new Manager({ dataDir, cache, settings: { get: () => values } });
-  // ffmpeg is replaced by a stand-in that writes the output file.
-  const calls = [];
-  m.ffmpeg = async (args) => {
-    calls.push(args);
-    fs.writeFileSync(args[args.length - 1], "merged");
-  };
-  t.mock.method(tools, "find", () => "ffmpeg");
-  let release = () => {};
+  // Goes before the Manager's own cleanup, whose shutdown would wait for a lookup that is still held.
+  t.after(() => release());
+  const made = manager(t, { cache, root });
   const hold = () => {
     held = new Promise((resolve) => (release = resolve));
     return () => {
@@ -77,18 +63,9 @@ function setup(t, base, { saved, root, settings } = {}) {
       release();
     };
   };
-  t.after(async () => {
-    release(); // a lookup that is still waiting would keep shutdown waiting
-    await m.shutdown();
-    fs.rmSync(root, { recursive: true, force: true });
-  });
-  return { m, values, gets, calls, hold, root, dataDir };
+  return { ...made, gets, calls: fakeFfmpeg(t, made.m, "merged"), hold };
 }
 
-const until = async (check, what) => {
-  for (let i = 0; i < 200 && !check(); i++) await new Promise((r) => setTimeout(r, 25));
-  assert.ok(check(), what);
-};
 const statusOf = (m) => Object.fromEntries(m.list().map((d) => [d.title, d.status]));
 const finishedAfter = (m, n) => new Promise((resolve) => {
   const done = [];
@@ -197,11 +174,11 @@ test("pausing a video while its formats are read stops it, and resuming starts i
   const id = downloads[0].id;
   m.pause(id);
   release();
-  await until(() => m.get(id).status === "paused", "the video paused");
+  await until(m, (s) => s[id] === "paused");
   assert.deepEqual(srv.requested(), [], "nothing was downloaded");
 
   m.resume(id);
-  await until(() => m.get(id).status === "done", "the video finished after resuming");
+  await until(m, (s) => s[id] === "done");
   assert.ok(srv.requested().includes("/aaaaaaaaaaa.720.mp4"));
 });
 
@@ -213,10 +190,9 @@ test("a playlist video that was waiting when Downy closed reads its formats when
   const stopped = before.m.shutdown({ resume: true }); // an update restarts Downy
   release();
   await stopped;
-  const saved = JSON.parse(fs.readFileSync(path.join(before.dataDir, "downloads.json"), "utf8"));
-  assert.deepEqual(saved.map((r) => [r.title, r.pick, r.sub, r.status]), [["Alpha", "v720", "My Mix", "queued"], ["Delta", "v720", "My Mix", "queued"]]);
+  assert.deepEqual(savedRows(before.dataDir).map((r) => [r.title, r.pick, r.sub, r.status]), [["Alpha", "v720", "My Mix", "queued"], ["Delta", "v720", "My Mix", "queued"]]);
 
-  const { m, values } = setup(t, srv.base, { saved, root: before.root });
+  const { m, values } = setup(t, srv.base, { root: before.root });
   const finished = finishedAfter(m, 2);
   m.schedule();
   const done = await finished;

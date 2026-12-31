@@ -1,11 +1,10 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("fs");
-const path = require("path");
 const { once } = require("events");
 const { classify, parseGrab, eachLimited, MAX_LINKS } = require("../src/main/grab");
-const { Manager } = require("../src/main/manager");
-const { fileServer, randomBytes, tempDir } = require("./helpers");
+const { fileServer, randomBytes } = require("./helpers");
+const { manager } = require("./manager-helpers");
 
 test("classify keeps links to files and sorts them by type", () => {
   assert.deepEqual(classify("https://example.com/dl/Setup%20v2.EXE#top"), { url: "https://example.com/dl/Setup%20v2.EXE", name: "Setup v2.EXE", ext: "exe", type: "program", host: "example.com" });
@@ -63,10 +62,7 @@ test("addLinks downloads the links that work as one batch, with each site's cook
     "/b.bin": { body: b },
     "/page.zip": { body: Buffer.from("<html>"), type: "text/html" },
   });
-  const root = tempDir(t, "downy-grab-");
-  const values = { downloadDir: path.join(root, "Downy"), connections: 2, maxActive: 3, organize: true };
-  const m = new Manager({ dataDir: path.join(root, "data"), cache: {}, settings: { get: () => values } });
-  t.after(() => m.shutdown());
+  const { m } = manager(t);
 
   const finished = once(m, "batch-finished");
   const origin = new URL(srv.base).origin;

@@ -1,10 +1,11 @@
-// Shared pieces for the manager tests: a Manager on a temp folder, saved rows and waits.
+// Shared pieces for the manager tests: a Manager on a temp folder, saved rows, stand-ins and waits.
 
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { Manager } = require("../src/main/manager");
-const { randomBytes } = require("./helpers");
+const { Manager, cleanName } = require("../src/main/manager");
+const tools = require("../src/main/tools");
+const { randomBytes, sleep } = require("./helpers");
 
 // Every Manager made on a folder shuts down, which stops its downloads, before the folder is deleted.
 const managersIn = new Map();
@@ -29,7 +30,49 @@ function manager(t, extra = {}) {
   }
   const m = new Manager({ dataDir, cache: extra.cache || {}, settings: { get: () => values }, freeBytes: extra.freeBytes || (async () => null) });
   managersIn.get(root).push(m);
-  return { m, root, dataDir, values };
+  return { m, root, dataDir, values, downloads: path.join(values.downloadDir, "Downloads") };
+}
+
+// A Manager for one run of a property test, over downloads.json holding `saved` (a string is written as is).
+async function withManager(saved, fn) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "downy-props-"));
+  const dataDir = path.join(root, "data");
+  fs.mkdirSync(dataDir);
+  if (saved !== undefined) fs.writeFileSync(path.join(dataDir, "downloads.json"), typeof saved === "string" ? saved : JSON.stringify(saved));
+  const values = { downloadDir: path.join(root, "Downy"), connections: 4, maxActive: 3, organize: true };
+  const m = new Manager({ dataDir, cache: {}, settings: { get: () => values } });
+  try {
+    return await fn(m, dataDir);
+  } finally {
+    await m.shutdown();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// Replaces ffmpeg with a stand-in that writes `text` to the output file. Returns the list of its calls.
+function fakeFfmpeg(t, m, text) {
+  const calls = [];
+  m.ffmpeg = async (args) => {
+    calls.push(args);
+    fs.writeFileSync(args.at(-1), text);
+  };
+  t.mock.method(tools, "find", () => "ffmpeg");
+  return calls;
+}
+
+// Stands in for what the manager gives zip.extract. `marked` lists the files it marked.
+function place() {
+  const marked = [];
+  return {
+    marked,
+    clean: cleanName,
+    unique: (p) => {
+      let q = p;
+      for (let k = 2; fs.existsSync(q); k++) q = p.replace(/(\.[^.\\/]*)?$/, ` (${k})$1`);
+      return q;
+    },
+    mark: (f) => marked.push(f),
+  };
 }
 
 const savedRows = (dataDir) => JSON.parse(fs.readFileSync(path.join(dataDir, "downloads.json"), "utf8"));
@@ -42,6 +85,9 @@ const rowsFor = (base, ids, extra = {}) => ids.map((id, k) => ({
   downloaded: 0, expected: 0, created: 1000 + k, ...extra,
 }));
 
+// One saved download for a test that never fetches it.
+const row = (id, extra) => rowsFor("https://example.com", [id], extra)[0];
+
 const filesFor = (ids, extra = {}) => Object.fromEntries(ids.map((id) => [`/${id}.bin`, { body: randomBytes(2048), ...extra }]));
 
 const at = (id) => `/${id}.bin`;
@@ -52,7 +98,7 @@ const statuses = (m) => Object.fromEntries(m.list().map((d) => [d.id, d.status])
 const askedFor = (srv) => srv.requested().map((p) => path.basename(p, ".bin"));
 
 // Gives a request that should not happen the time to arrive.
-const settle = () => new Promise((resolve) => setTimeout(resolve, 100));
+const settle = () => sleep(100);
 
 // Resolves with the names of the next n saved files, in the order they were saved.
 function savedNames(m, n) {
@@ -91,4 +137,4 @@ function until(m, check) {
   });
 }
 
-module.exports = { manager, savedRows, rowsFor, filesFor, at, statuses, askedFor, settle, savedNames, until };
+module.exports = { manager, withManager, fakeFfmpeg, place, savedRows, rowsFor, row, filesFor, at, statuses, askedFor, settle, savedNames, until };

@@ -3,11 +3,10 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("fs");
-const path = require("path");
 const { once } = require("events");
 const { extractUrls, parsePaste, MAX_LINKS } = require("../src/main/grab");
-const { Manager } = require("../src/main/manager");
-const { fileServer, randomBytes, tempDir } = require("./helpers");
+const { fileServer, randomBytes } = require("./helpers");
+const { manager } = require("./manager-helpers");
 
 test("extractUrls finds links on lines, between spaces and commas, and in brackets and lists", () => {
   const text = [
@@ -83,9 +82,7 @@ test("parsePaste keeps a mixed list in the pasted order", () => {
 });
 
 // A manager whose YouTube lookups fail at once: these tests only look at what was added.
-function manager(t, settings = {}) {
-  const root = tempDir(t, "downy-paste-");
-  const values = { downloadDir: path.join(root, "Downy"), connections: 2, maxActive: 3, organize: true, ...settings };
+function setup(t) {
   const gets = [];
   const cache = {
     get: async (url) => {
@@ -93,9 +90,7 @@ function manager(t, settings = {}) {
       throw new Error("No YouTube in tests");
     },
   };
-  const m = new Manager({ dataDir: path.join(root, "data"), cache, settings: { get: () => values, set: () => {} } });
-  t.after(() => m.shutdown());
-  return { m, gets };
+  return { ...manager(t, { cache }), gets };
 }
 
 const video = (id) => ({ kind: "video", url: `https://www.youtube.com/watch?v=${id}`, videoId: id, name: `youtube.com/watch?v=${id}`, thumbnail: `https://i.ytimg.com/vi/${id}/mqdefault.jpg` });
@@ -108,7 +103,7 @@ test("addPasted downloads the file links that work as one batch and lists the re
     "/get": { body: b, name: 'attachment; filename="b.bin"' },
     "/page": { body: Buffer.from("<html>"), type: "text/html" },
   });
-  const { m } = manager(t);
+  const { m } = setup(t);
   const finished = once(m, "batch-finished");
   const res = await m.addPasted([
     { kind: "file", url: `${srv.base}/a.bin`, name: "a.bin" },
@@ -127,7 +122,7 @@ test("addPasted downloads the file links that work as one batch and lists the re
 });
 
 test("addPasted adds YouTube videos at the quality picked, in YouTube/<format> with no playlist folder", async (t) => {
-  const { m, gets } = manager(t);
+  const { m, gets } = setup(t);
   const res = await m.addPasted([video("aaaaaaaaaaa"), video("bbbbbbbbbbb")], { qualityId: "v720", schedule: true });
   assert.equal(res.added, 2);
   assert.deepEqual(res.failed, []);
@@ -146,7 +141,7 @@ test("addPasted adds YouTube videos at the quality picked, in YouTube/<format> w
 
 test("addPasted keeps a mixed list in the pasted order and can schedule it", async (t) => {
   const srv = await fileServer(t, { "/a.bin": { body: randomBytes(1000) }, "/b.bin": { body: randomBytes(1000) } });
-  const { m } = manager(t);
+  const { m } = setup(t);
   const res = await m.addPasted([
     { kind: "file", url: `${srv.base}/a.bin`, name: "a.bin" },
     video("aaaaaaaaaaa"),
@@ -162,7 +157,7 @@ test("addPasted keeps a mixed list in the pasted order and can schedule it", asy
 
 test("addPasted rejects a list where every link fails, and a quality that does not exist", async (t) => {
   const srv = await fileServer(t, { "/page": { body: Buffer.from("<html>"), type: "text/html" } });
-  const { m } = manager(t);
+  const { m } = setup(t);
   await assert.rejects(m.addPasted([{ kind: "file", url: `${srv.base}/page`, name: "page" }]), /web page/);
   await assert.rejects(
     m.addPasted([{ kind: "file", url: `${srv.base}/page`, name: "page" }, { kind: "file", url: `${srv.base}/missing`, name: "missing" }]),

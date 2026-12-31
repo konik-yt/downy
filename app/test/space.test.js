@@ -4,7 +4,7 @@ const fs = require("fs");
 const path = require("path");
 const { EventEmitter } = require("events");
 const cp = require("child_process");
-// Stands in for ffmpeg and yt-dlp, which fail after printing `prints`. The manager takes spawn when it loads.
+// Stands in for ffmpeg and yt-dlp, which fail after printing `prints`. manager.js takes spawn when it loads.
 let prints = [];
 cp.spawn = () => {
   const proc = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), exitCode: 1 });
@@ -14,11 +14,11 @@ cp.spawn = () => {
   });
   return proc;
 };
-const { Manager } = require("../src/main/manager");
 const tools = require("../src/main/tools");
 const { spaceNeeds, findShort, shortMessage, fullMessage, freeBytes, sizes } = require("../src/main/space");
 const { buildOptions } = require("../src/main/formats");
 const { tempDir } = require("./helpers");
+const { manager } = require("./manager-helpers");
 
 const MB = 1024 * 1024;
 
@@ -118,9 +118,7 @@ test("a folder that links to another place is named by where it leads", { skip: 
 });
 
 test("ffmpeg and yt-dlp say the drive is full in any line they print", async (t) => {
-  const root = tempDir(t);
-  const m = new Manager({ dataDir: path.join(root, "data"), cache: {}, settings: { get: () => ({ downloadDir: root, connections: 1, maxActive: 1 }) } });
-  t.after(() => m.shutdown());
+  const { m } = manager(t);
   t.mock.method(tools, "find", () => "tool");
   const job = { id: "y", kind: "video", mode: "ytdlp", title: "x", url: "https://x/", selector: "b", streams: [] };
   const code = async (run, ...lines) => {
@@ -138,9 +136,7 @@ test("ffmpeg and yt-dlp say the drive is full in any line they print", async (t)
 });
 
 test("a failed yt-dlp shows its ERROR line, however its output is split up", async (t) => {
-  const root = tempDir(t);
-  const m = new Manager({ dataDir: path.join(root, "data"), cache: {}, settings: { get: () => ({ downloadDir: root, connections: 1, maxActive: 1 }) } });
-  t.after(() => m.shutdown());
+  const { m } = manager(t);
   t.mock.method(tools, "find", () => "tool");
   const job = { id: "y", kind: "video", mode: "ytdlp", title: "x", url: "https://x/", selector: "b", streams: [] };
   const message = (...chunks) => {

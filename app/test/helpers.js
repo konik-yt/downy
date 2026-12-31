@@ -1,9 +1,10 @@
-// Shared pieces for the tests: temp folders, a local file server with Range support and a ZIP writer.
+// Shared pieces for the tests: temp folders, free ports, waits, local servers and a ZIP writer.
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const http = require("http");
-const crypto = require("crypto");
+const net = require("net");
+const { createHash, randomBytes } = require("crypto");
 const zlib = require("zlib");
 
 function tempDir(t, prefix = "downy-test-") {
@@ -12,12 +13,63 @@ function tempDir(t, prefix = "downy-test-") {
   return dir;
 }
 
-// Serves `files` ({ "/path": { body, type, name, hold } }) on 127.0.0.1. With ranges off it
+const sha256 = (data) => createHash("sha256").update(data).digest("hex");
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Resolves once check() is true, and fails after 5 s.
+async function waitFor(check, what) {
+  for (const end = Date.now() + 5000; !check(); await sleep(5)) {
+    if (Date.now() > end) throw new Error(`Waited 5 s until ${what}`);
+  }
+}
+
+const listens = (server, port) => new Promise((resolve) => {
+  server.once("error", () => resolve(false));
+  server.listen(port, "127.0.0.1", () => resolve(true));
+});
+
+// server.js reads its port once, so a test file keeps one port and binds it again for each test, while
+// other test files run. Ports go in pairs below the ones the system hands out for listen(0). The odd
+// one stays bound until this process ends, which tells the other test files that the even one is taken.
+async function freePort() {
+  for (let port = 20000 + 2 * (process.pid % 6000); ; port += 2) {
+    if (!(await listens(net.createServer().unref(), port + 1))) continue;
+    const s = net.createServer();
+    if (!(await listens(s, port))) continue;
+    await new Promise((resolve) => s.close(resolve));
+    return port;
+  }
+}
+
+// Starts a server on 127.0.0.1 that closes, with its connections, when the test ends.
+async function serve(t, handler) {
+  const server = http.createServer(handler);
+  await listens(server, 0);
+  t.after(() => new Promise((resolve) => {
+    server.closeAllConnections();
+    server.close(resolve);
+  }));
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+// A server whose answers the test writes itself. `log` collects every request.
+async function rawServer(t, handler) {
+  const log = [];
+  const base = await serve(t, (req, res) => {
+    log.push({ url: req.url, method: req.method, headers: req.headers });
+    handler(req, res);
+  });
+  return { base, log };
+}
+
+// Serves `files` ({ "/path": { body, type, name, hold, stall } }) on 127.0.0.1. With ranges off it
 // ignores Range headers like many simple servers do. `deny` answers 403 to that many
 // requests first, like an expired YouTube link. `log` collects every request.
 //
 // A file with `hold: true` gets no answer until `release(path)`, so a test can keep a
 // download running for as long as it needs. `hold(path)` holds a file from then on.
+// With `stall: n` the first n bytes of an answer arrive, and the rest waits for `release(path)`.
 // `rate` ({ "127.0.0.1": bytesPerSecond }) slows each connection from that address, like a
 // slow network card.
 // `requested()` lists the paths in the order the server first saw them, and
@@ -26,6 +78,7 @@ async function fileServer(t, files, { ranges = true, deny = 0, rate = {} } = {})
   const log = [];
   const held = new Map(); // path -> answers waiting for release()
   const watchers = new Set();
+  const wait = (p, go) => held.set(p, [...(held.get(p) || []), go]);
   const count = (p) => log.filter((r) => r.path === p).length;
 
   const answer = (req, res, file) => {
@@ -40,15 +93,23 @@ async function fileServer(t, files, { ranges = true, deny = 0, rate = {} } = {})
     const m = ranges && /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || "");
     if (m) {
       const start = Number(m[1]);
+      if (start >= file.body.length) {
+        res.writeHead(416, { "Content-Range": `bytes */${file.body.length}` });
+        return res.end();
+      }
       const end = Math.min(m[2] ? Number(m[2]) : file.body.length - 1, file.body.length - 1);
       res.writeHead(206, { ...headers, "Content-Range": `bytes ${start}-${end}/${file.body.length}`, "Content-Length": end - start + 1 });
-      return send(req, res, file.body.subarray(start, end + 1));
+      return send(req, res, file.body.subarray(start, end + 1), file.stall);
     }
     res.writeHead(200, { ...headers, "Content-Length": file.body.length });
-    send(req, res, file.body);
+    send(req, res, file.body, file.stall);
   };
 
-  const send = (req, res, body) => {
+  const send = (req, res, body, stall) => {
+    if (stall < body.length) {
+      res.write(body.subarray(0, stall));
+      return wait(req.url.split("?")[0], () => res.end(body.subarray(stall)));
+    }
     const bps = rate[req.socket.remoteAddress];
     if (!bps) return res.end(body);
     const piece = Math.ceil(bps / 32);
@@ -64,7 +125,7 @@ async function fileServer(t, files, { ranges = true, deny = 0, rate = {} } = {})
     next();
   };
 
-  const server = http.createServer((req, res) => {
+  const base = await serve(t, (req, res) => {
     const p = req.url.split("?")[0];
     log.push({ url: req.url, path: p, range: req.headers.range, headers: req.headers, remoteAddress: req.socket.remoteAddress });
     for (const w of watchers) w();
@@ -73,25 +134,16 @@ async function fileServer(t, files, { ranges = true, deny = 0, rate = {} } = {})
       res.writeHead(404);
       return res.end();
     }
-    if (file.hold) {
-      if (!held.has(p)) held.set(p, []);
-      held.get(p).push(() => answer(req, res, file));
-      return;
-    }
+    if (file.hold) return wait(p, () => answer(req, res, file));
     answer(req, res, file);
   });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => new Promise((resolve) => {
-    held.clear();
-    server.closeAllConnections();
-    server.close(resolve);
-  }));
 
   const hold = (p) => {
     files[p].hold = true;
   };
   const release = (p) => {
     files[p].hold = false;
+    delete files[p].stall;
     const waiting = held.get(p) || [];
     held.delete(p);
     for (const go of waiting) go();
@@ -111,10 +163,8 @@ async function fileServer(t, files, { ranges = true, deny = 0, rate = {} } = {})
     watchers.add(check);
     check();
   });
-  return { base: `http://127.0.0.1:${server.address().port}`, log, hold, release, requested, asked };
+  return { base, log, hold, release, requested, asked };
 }
-
-const randomBytes = (n) => crypto.randomBytes(n);
 
 // Writes a ZIP archive in memory. Each entry: { name, data, method (0 stored, 8 deflate),
 // descriptor (sizes and CRC after the data), utf8 (sets flag bit 11), nameBytes (raw name),
@@ -173,4 +223,4 @@ function makeZip(list, { zip64 = false, prefix = Buffer.alloc(0), comment = "" }
   return { body: Buffer.concat(parts), entries: out };
 }
 
-module.exports = { tempDir, fileServer, randomBytes, makeZip };
+module.exports = { tempDir, sha256, sleep, waitFor, freePort, rawServer, fileServer, randomBytes, makeZip };
