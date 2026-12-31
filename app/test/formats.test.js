@@ -230,6 +230,18 @@ test("prune deletes cookie files a crash left behind, but not one a running yt-d
   assert.equal(fs.existsSync(other), true);
 });
 
+test("reading a video again leaves the info file a running yt-dlp may be reading alone", async (t) => {
+  const cache = new InfoCache(tempDir(t));
+  let title = "first";
+  cache.extract = async () => ({ title });
+  const url = "https://a.example/v";
+  const { file } = await cache.get(url);
+  title = "second";
+  const again = await cache.get(url, { fresh: true });
+  assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).title, "first");
+  assert.equal(JSON.parse(fs.readFileSync(again.file, "utf8")).title, "second");
+});
+
 // ------------------------------------------------------------------ playlists
 
 const PL = "PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI";

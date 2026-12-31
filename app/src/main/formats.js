@@ -335,8 +335,9 @@ class InfoCache {
     if (!fresh && hit && Date.now() - hit.at < TTL) return hit;
     if (this.pending.has(key)) return this.pending.get(key);
     const job = this.extract(url, list, sourceAddress).then(async (info) => {
-      // Named after the cache key, since the video id comes from the site and could hold "..\".
-      const name = crypto.createHash("sha256").update(key).digest("hex").slice(0, 32);
+      // A new name each time, since a running yt-dlp may be reading the last file. The video id
+      // is not in it, because it comes from the site and could hold "..\".
+      const name = crypto.randomBytes(16).toString("hex");
       const file = path.join(this.dir, `${name}.info.json`);
       await fs.promises.writeFile(file, JSON.stringify(info));
       const entry = { at: Date.now(), info, file };
