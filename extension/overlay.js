@@ -2,16 +2,13 @@
 // (the YouTube player) and video.js (videos on every other site yt-dlp knows).
 (() => {
   if (globalThis.__downy) return; // both scripts load this file on YouTube
-  const send = (msg) => new Promise((resolve) => {
+  const send = async (msg) => {
     try {
-      chrome.runtime.sendMessage(msg, (res) => {
-        if (chrome.runtime.lastError) resolve({ ok: false, error: "Downy was reloaded. Refresh this page." });
-        else resolve(res);
-      });
+      return await chrome.runtime.sendMessage(msg);
     } catch {
-      resolve({ ok: false, error: "Downy was reloaded. Refresh this page." });
+      return { ok: false, error: "Downy was reloaded. Refresh this page." };
     }
-  });
+  };
 
   const CSS = `
     :host { all: initial; position: absolute; top: 12px; right: 12px; z-index: 2147483647;
@@ -372,5 +369,5 @@
     }
   }
 
-  globalThis.__downy = { Overlay, send };
+  globalThis.__downy = { Overlay };
 })();

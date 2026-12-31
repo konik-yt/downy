@@ -101,8 +101,8 @@ async function handle(msg, sender) {
     case "cancel": return call("/api/cancel", { id: msg.id });
     case "pause": return call("/api/pause", { id: msg.id });
     case "resume": return call("/api/resume", { id: msg.id });
-    case "open": return call("/api/open", { id: msg.id, select: msg.select !== false });
-    case "manager": return call("/api/show", { id: msg.id || "" });
+    case "open": return call("/api/open", { id: msg.id });
+    case "manager": return call("/api/show", {});
     case "playlist": return call("/api/playlist", { url: msg.url });
     case "grab": return grab(msg.tabId);
   }
@@ -269,7 +269,7 @@ async function unwatch(id) {
 async function takeOver(item) {
   const url = item.finalUrl || item.url || "";
   if (item.byExtensionId === chrome.runtime.id) return false;
-  if (/^(file|chrome|chrome-extension):/i.test(url)) return false;
+  if (!/^(https?|blob|data):/i.test(url)) return false;
   if (!(await catching())) return false;
   const meta = {
     url: safeUrl(url, item.mime),
@@ -287,7 +287,6 @@ async function takeOver(item) {
     await watch(item.id, meta);
     return false;
   }
-  if (!/^https?:/i.test(url)) return false;
 
   // Paused first, so Chrome doesn't finish the file while Downy checks the link.
   await chrome.downloads.pause(item.id).catch(() => {});

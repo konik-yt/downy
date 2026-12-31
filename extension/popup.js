@@ -18,7 +18,7 @@ function size(n) {
 
 const STATUS = {
   queued: "Waiting", paused: "Paused", merging: "Joining video and audio", converting: "Converting to MP3",
-  scheduled: "Scheduled", done: "Saved", cancelled: "Cancelled", error: "Failed",
+  scheduled: "Scheduled", done: "Saved", cancelled: "Cancelled",
 };
 
 async function refresh() {
@@ -30,7 +30,7 @@ async function refresh() {
     return setTimeout(refresh, 2000);
   }
   status.className = "ok"; status.textContent = "Running";
-  const items = res.data.downloads.slice(0, 6);
+  const items = res.data.downloads;
   if (!items.length) {
     list.replaceChildren(el("li", "note", "No downloads yet. Start one in Downy or use the extension's link grabber on any web page."));
   } else {

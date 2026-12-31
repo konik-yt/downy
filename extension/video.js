@@ -3,8 +3,6 @@
 // only after Downy has read the page's formats, so sites yt-dlp doesn't know
 // never get a button. Runs in every frame, so embedded players get one too.
 (() => {
-  if (window.__downyVideo || !/^https?:$/.test(location.protocol)) return;
-  window.__downyVideo = true;
   // content.js handles YouTube itself. Embedded YouTube players are left to this script.
   if (/(^|\.)youtube(-nocookie)?\.com$/i.test(location.hostname) && !location.pathname.startsWith("/embed/")) return;
 

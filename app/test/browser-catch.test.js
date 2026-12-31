@@ -822,10 +822,9 @@ function watchPage(t, answer) {
     document, URL, console, setTimeout, clearTimeout, setInterval,
     location: { href: "https://www.youtube.com/watch?v=one" },
     MutationObserver: class { observe() {} disconnect() {} },
-    chrome: { runtime: { sendMessage: (msg, cb) => {
+    chrome: { runtime: { sendMessage: async (msg) => {
       sent.push(msg);
-      const reply = Promise.resolve(answer(msg));
-      return cb ? void reply.then(cb) : reply;
+      return answer(msg);
     } } },
   });
   vm.runInContext(readExtension("overlay.js"), context);
