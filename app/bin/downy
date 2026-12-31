@@ -26,7 +26,13 @@ fi
 if [ -n "$APP_EXE" ]; then
   if command -v wslpath >/dev/null 2>&1; then
     CLI=$(wslpath -w "$CLI")
-    WSLENV="${WSLENV:+$WSLENV:}ELECTRON_RUN_AS_NODE"
+    # WSL only hands Windows programs the variables that WSLENV names.
+    for name in ELECTRON_RUN_AS_NODE DOWNY_PORT DOWNY_USER_DATA DOWNY_APP DOWNY_NO_AUTOSTART DOWNY_START_TIMEOUT_MS; do
+      case ":${WSLENV:-}:" in
+        *":$name:"* | *":$name/"*) ;;
+        *) WSLENV="${WSLENV:+$WSLENV:}$name" ;;
+      esac
+    done
     export WSLENV
   fi
   ELECTRON_RUN_AS_NODE=1 exec "$APP_EXE" "$CLI" "$@"
