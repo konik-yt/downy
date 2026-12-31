@@ -81,3 +81,29 @@ test("a failed install shows winget's last error, even without a newline or mixe
   assert.equal(state.error, "yt-dlp could not be installed. The installer hash does not match");
 });
 
+test("an install waits for the yt-dlp update and then looks for the tools again", { skip: process.platform !== "win32" }, async (t) => {
+  const local = tempDir(t);
+  setEnv(t, { PATH: "", LOCALAPPDATA: local });
+  const packages = path.join(local, "Microsoft", "WinGet", "Packages");
+  const old = putFile(packages, "yt-dlp.yt-dlp_1", "yt-dlp.exe");
+  putFile(packages, "Gyan.FFmpeg_x", "ffmpeg.exe");
+  const installer = new Installer(tempDir(t));
+  const before = runs.length;
+
+  const updating = installer.updateYtdlp();
+  const installing = installer.install();
+  await turn();
+  assert.deepEqual(runs.slice(before).map((p) => p.args[0]), ["upgrade"]);
+
+  fs.rmSync(path.dirname(old), { recursive: true });
+  const moved = putFile(packages, "yt-dlp.yt-dlp_2", "yt-dlp.exe");
+  await runs.at(-1).exit(0);
+  await updating;
+  assert.equal(tools.find("yt-dlp"), moved);
+
+  await turn();
+  assert.deepEqual(runs.slice(before).map((p) => p.args.slice(0, 3)), [["upgrade", "--id", "yt-dlp.yt-dlp"], ["install", "--id", "DenoLand.Deno"]]);
+  await runs.at(-1).exit(0);
+  assert.equal((await installing).error, null);
+});
+

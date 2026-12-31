@@ -81,6 +81,7 @@ class Installer extends EventEmitter {
     this.set({ running: true, error: null, done: [] });
     let current = null;
     try {
+      await this.updating;
       for (const name of this.missing()) {
         current = name;
         await this.installOne(name);
@@ -115,12 +116,12 @@ class Installer extends EventEmitter {
     try {
       if (Date.now() - fs.statSync(this.stamp).mtimeMs < UPDATE_EVERY) return;
     } catch {}
-    try {
-      await winget(["upgrade", "--id", PACKAGES["yt-dlp"].id, ...FLAGS]);
-      fs.writeFileSync(this.stamp, new Date().toISOString());
-    } catch (e) {
-      console.error("yt-dlp update failed", e.message);
-    }
+    // install() waits for this, so two copies of winget never run at once.
+    this.updating = winget(["upgrade", "--id", PACKAGES["yt-dlp"].id, ...FLAGS])
+      .then(() => fs.writeFileSync(this.stamp, new Date().toISOString()))
+      .catch((e) => console.error("yt-dlp update failed", e.message))
+      .finally(() => tools.resetCache()); // the new version can be in another folder
+    await this.updating;
   }
 }
 
