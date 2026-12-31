@@ -1793,7 +1793,7 @@ function wireDrag(r) {
       const rr = state.rows.get(row.dataset.id);
       if (rr) {
         setPlace(rr, k + 1);
-        rr.stateKey = null;
+        rr.stateKey = rr.lastD = null; // so the next render writes the real place again
       }
     });
   });
