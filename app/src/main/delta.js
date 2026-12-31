@@ -60,4 +60,4 @@ function sameRow(x, y) {
   return countX === countY;
 }
 
-module.exports = { ListDelta, sameRow };
+module.exports = { ListDelta };

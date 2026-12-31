@@ -6,7 +6,7 @@ const FETCHABLE = /^https?$/;
 const ORIGINAL = / \(Original\)$/;
 
 // What a file container stores subtitles as. WebM only takes WebVTT.
-const CODECS = { mp4: "mov_text", mkv: "srt", webm: "webvtt" };
+const CODECS = { mp4: "mov_text", mkv: "srt" };
 
 // ISO 639-1 to ISO 639-2/T. MP4 reads the three-letter tag of a track and drops a two-letter one.
 // The old codes YouTube still uses for Hebrew, Indonesian and Yiddish are listed beside the new ones.
@@ -174,4 +174,4 @@ function convertArgs(src, out, clip) {
   return ["-i", src, ...(clip ? ["-ss", String(clip.start), "-t", String(clip.end - clip.start)] : []), out];
 }
 
-module.exports = { CODECS, tracks, publicTracks, preselect, remember, langTag, label, muxArgs, convertArgs };
+module.exports = { tracks, publicTracks, preselect, remember, langTag, label, muxArgs, convertArgs };
