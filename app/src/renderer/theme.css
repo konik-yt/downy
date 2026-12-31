@@ -31,7 +31,6 @@
 
 [data-theme="ice"] {
   --sky-filter: hue-rotate(303deg);
-  --sky-base: #000;
   --accent: #56a9d5;
   --accent-2: #53c8e3;
   --accent-hi: #9fdef8;
@@ -40,7 +39,6 @@
 
 [data-theme="rose"] {
   --sky-filter: hue-rotate(73deg);
-  --sky-base: #000;
   --accent: #d970a4;
   --accent-2: #f07ca2;
   --accent-hi: #ffabd2;
@@ -94,7 +92,7 @@
   --glow-fill: radial-gradient(100% 60% at 50% 0%, #ffffff1f, #0000 70%),
     linear-gradient(150deg, rgb(from var(--accent) r g b / 50%), rgb(from var(--accent-2) r g b / 15%) 60%, rgb(from var(--accent-shade) r g b / 15%)), var(--surface-raised);
   --glow-edge: inset 0 1px 0 #ffffff26, inset 0 -8px 14px -10px var(--fill-glow), 0 0 0 1px rgb(from var(--accent-hi) r g b / 20%);
-  --font: -apple-system, BlinkMacSystemFont, "Inter Variable", "Segoe UI", system-ui, sans-serif;
+  --font: "Inter Variable", "Segoe UI", system-ui, sans-serif;
 }
 
 /* Rose's accent is pink, so its errors move toward coral red to stay apart from it. */
