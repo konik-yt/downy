@@ -38,7 +38,7 @@ async function refresh() {
       const li = el("li");
       const pct = Math.round(d.progress * 100);
       const meta = d.status === "downloading"
-        ? `${pct}%  ${size(d.downloaded)} of ${size(d.expected)}  ${size(d.speed)}/s`
+        ? [`${pct}%`, d.expected ? `${size(d.downloaded) || "0 B"} of ${size(d.expected)}` : size(d.downloaded), d.speed ? `${size(d.speed)}/s` : ""].filter(Boolean).join("  ")
         : `${STATUS[d.status] || d.status}  ${d.label}`;
       li.append(el("div", "t", d.title), el("div", "m", d.status === "error" ? d.error : meta));
       if (["queued", "downloading", "merging", "converting"].includes(d.status)) {
