@@ -1989,6 +1989,7 @@ class Manager extends EventEmitter {
       const proc = spawn(bin, args, { windowsHide: true, env: CHILD_ENV });
       rt.proc = proc;
       const tail = [];
+      let err = "";
       let partDone = 0, partId = null, partBytes = 0, buf = "";
       proc.stdout.on("data", (d) => {
         buf += d;
@@ -2016,7 +2017,7 @@ class Manager extends EventEmitter {
           else tail.push(line), tail.length > 8 && tail.shift();
         }
       });
-      proc.stderr.on("data", (d) => tail.push(String(d).trim()));
+      proc.stderr.on("data", (d) => (err = (err + d).slice(-8000)));
       proc.on("error", reject);
       proc.on("close", (code) => {
         rt.proc = null;
@@ -2025,7 +2026,10 @@ class Manager extends EventEmitter {
           rt.respawn = false;
           this.runYtdlp(j, rt).then(resolve, reject);
         } else if (code === 0) resolve();
-        else reject(space.toolError(tail.filter((t) => t.startsWith("ERROR")).pop() || tail.at(-1) || "yt-dlp failed", tail.join("\n")));
+        else {
+          const lines = err.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+          reject(space.toolError(lines.findLast((l) => l.startsWith("ERROR")) || lines.at(-1) || tail.at(-1) || "yt-dlp failed", `${tail.join("\n")}\n${err}`));
+        }
       });
       rt.ctrl.signal.addEventListener("abort", () => killTree(proc), { once: true });
     });

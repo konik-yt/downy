@@ -136,3 +136,19 @@ test("ffmpeg and yt-dlp say the drive is full in any line they print", async (t)
   assert.equal(await code(ytdlp, "ERROR: [WinError 112] Es steht nicht genug Speicherplatz auf dem Datenträger zur Verfügung\n"), "ENOSPC");
   assert.equal(await code(ytdlp, "ERROR: The server answered 500\n"), undefined);
 });
+
+test("a failed yt-dlp shows its ERROR line, however its output is split up", async (t) => {
+  const root = tempDir(t);
+  const m = new Manager({ dataDir: path.join(root, "data"), cache: {}, settings: { get: () => ({ downloadDir: root, connections: 1, maxActive: 1 }) } });
+  t.after(() => m.shutdown());
+  t.mock.method(tools, "find", () => "tool");
+  const job = { id: "y", kind: "video", mode: "ytdlp", title: "x", url: "https://x/", selector: "b", streams: [] };
+  const message = (...chunks) => {
+    prints = chunks;
+    return m.runYtdlp(job, { ctrl: new AbortController() }).then(() => "no error", (e) => e.message);
+  };
+  assert.equal(await message("frame dropped\r\nERROR: The server answered 500\r\n"), "ERROR: The server answered 500");
+  assert.equal(await message("frame dropped\nERR", "OR: The server answered 500\n", "\n"), "ERROR: The server answered 500");
+  assert.equal(await message("Traceback:\n  it broke\n", "\n"), "it broke");
+  assert.equal(await message(), "yt-dlp failed");
+});
