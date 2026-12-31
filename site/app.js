@@ -6,7 +6,6 @@
   /* -------------------------------------------------- motion primitives */
 
   function placePill(bar, target, instant = false) {
-    if (!bar) return;
     let pill = bar.querySelector(":scope > .pill");
     if (!pill) {
       pill = document.createElement("span");
@@ -14,11 +13,6 @@
       pill.setAttribute("aria-hidden", "true");
       bar.prepend(pill);
     }
-    if (!target) {
-      pill.hidden = true;
-      return;
-    }
-    pill.hidden = false;
     const to = {
       x: target.offsetLeft,
       y: target.offsetTop,
@@ -62,7 +56,6 @@
   }
 
   function morphText(node, text) {
-    if (!node) return;
     const old = node.dataset.label ?? node.textContent;
     node.dataset.label = text;
     if (old === text && node.textContent === text) return;
@@ -194,7 +187,6 @@
               largest = cand;
             }
           }
-          // Split the back half down to 1 MB per half (exact Downy rule in segmented.js)
           if (largest && largestRem >= Math.max(24, model.totalMB * 0.035)) {
             const splitPoint = largest.pos + largestRem / 2;
             const origEnd = largest.end;
@@ -353,11 +345,10 @@
   }
 
   function updateHeroUI(now, displaySpeed) {
-    const preset = HERO_PRESETS[heroPresetKey];
     const downloaded = heroModel.segments.reduce((acc, s) => acc + (s.pos - s.start), 0);
     const pct = Math.min(100, (downloaded / heroModel.totalMB) * 100);
-    const allDone = heroModel.segments.every((s) => s.done);
-    const state = allDone ? "done" : heroPaused ? "paused" : "running";
+    const activeLanes = heroModel.segments.filter((s) => !s.done).length;
+    const state = !activeLanes ? "done" : heroPaused ? "paused" : "running";
 
     heroStatus.dataset.state = state;
     renderSegbar(heroSegbar, heroModel, now, state);
@@ -376,8 +367,7 @@
       heroEventLog.textContent = "All segment offsets written to disk, resumes cleanly after restart";
       heroEventLog.className = "app-row-meta";
     } else {
-      const activeCount = heroModel.segments.filter((s) => !s.done).length;
-      heroStateText.textContent = `Downloading across ${activeCount} active ${activeCount === 1 ? "lane" : "lanes"}`;
+      heroStateText.textContent = `Downloading across ${activeLanes} active ${activeLanes === 1 ? "lane" : "lanes"}`;
       const speedShown = Math.max(0.4, displaySpeed);
       heroSpeedVal.textContent = speedShown.toFixed(1);
       const remMB = Math.max(0, heroModel.totalMB - downloaded);
@@ -388,44 +378,37 @@
     }
 
     heroPct.textContent = `${Math.round(pct)}%`;
-    const activeLanes = heroModel.segments.filter((s) => !s.done).length;
     heroLegendLeft.textContent = `${heroModel.segments.length} segments (${activeLanes} active)`;
     heroLegendRight.textContent = heroModel.steals === 1 ? "1 work steal" : `${heroModel.steals} work steals`;
+  }
+
+  function restartHero(presetKey, seedMidway) {
+    heroPaused = false;
+    morphText(heroPauseText, "Pause");
+    heroPauseIcon.innerHTML = ICON_PATHS.pause;
+    initHeroSim(presetKey, seedMidway);
+    ensureLoop();
   }
 
   for (const btn of heroTabBtns) {
     btn.addEventListener("click", () => {
       for (const b of heroTabBtns) b.setAttribute("aria-selected", String(b === btn));
       placePill(heroTabsBar, btn);
-      heroPaused = false;
-      morphText(heroPauseText, "Pause");
-      heroPauseIcon.innerHTML = ICON_PATHS.pause;
-      initHeroSim(btn.dataset.simPreset, true);
-      ensureLoop();
+      restartHero(btn.dataset.simPreset, true);
     });
   }
 
   heroPauseBtn.addEventListener("click", () => {
     const allDone = heroModel.segments.every((s) => s.done);
-    if (allDone) {
-      heroPaused = false;
-      morphText(heroPauseText, "Pause");
-      heroPauseIcon.innerHTML = ICON_PATHS.pause;
-      initHeroSim(heroPresetKey, false);
-      return;
-    }
+    if (allDone) return restartHero(heroPresetKey, false);
     heroPaused = !heroPaused;
     morphText(heroPauseText, heroPaused ? "Resume" : "Pause");
     heroPauseIcon.innerHTML = heroPaused ? ICON_PATHS.play : ICON_PATHS.pause;
     updateHeroUI(performance.now(), heroPaused ? 0 : HERO_PRESETS[heroPresetKey].baseSpeed * 0.6);
+    ensureLoop();
   });
 
-  heroRestartBtn.addEventListener("click", () => {
-    heroPaused = false;
-    morphText(heroPauseText, "Pause");
-    heroPauseIcon.innerHTML = ICON_PATHS.pause;
-    initHeroSim(heroPresetKey, false);
-  });
+  heroRestartBtn.addEventListener("click", () => restartHero(heroPresetKey, false));
 
   for (const chip of speedCapBtns) {
     chip.addEventListener("click", () => {
@@ -453,7 +436,6 @@
   const engTriggerRetry = document.getElementById("engTriggerRetry");
   const engTriggerCrash = document.getElementById("engTriggerCrash");
 
-  let engAllowSteal = true;
   let engSingleMode = false;
   let engVisible = false;
   let engModel = null;
@@ -476,7 +458,7 @@
         stepSegmentedModel(engModel, 0.18, {
           baseSpeedMBs: engSingleMode ? 24 : 58,
           speedCapMBs: 0,
-          allowSteal: engAllowSteal && !engSingleMode,
+          allowSteal: !engSingleMode,
           now: fakeNow,
         });
       }
@@ -548,7 +530,6 @@
 
   engModeSteal.addEventListener("click", () => {
     engSingleMode = false;
-    engAllowSteal = true;
     engModeSteal.setAttribute("aria-pressed", "true");
     engModeSingle.setAttribute("aria-pressed", "false");
     initEngineSim(false);
@@ -556,7 +537,6 @@
 
   engModeSingle.addEventListener("click", () => {
     engSingleMode = true;
-    engAllowSteal = false;
     engModeSteal.setAttribute("aria-pressed", "false");
     engModeSingle.setAttribute("aria-pressed", "true");
     initEngineSim(false);
@@ -628,9 +608,6 @@
     if (!document.hidden) ensureLoop();
   });
 
-  heroPauseBtn.addEventListener("click", () => ensureLoop());
-  heroRestartBtn.addEventListener("click", () => ensureLoop());
-
   function tick(now) {
     rafId = 0;
     if (!shouldRunLoop()) return;
@@ -673,7 +650,7 @@
         stepSegmentedModel(engModel, dt, {
           baseSpeedMBs: engSingleMode ? 24 : 58,
           speedCapMBs: 0,
-          allowSteal: engAllowSteal && !engSingleMode,
+          allowSteal: !engSingleMode,
           now,
         });
         renderEngineUI(now);
@@ -750,7 +727,6 @@
   }
 
   function drawTrimPreview() {
-    if (!trimCanvas) return;
     const ctx = trimCanvas.getContext("2d");
     if (!ctx) return;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -816,7 +792,7 @@
       : "EN soft subtitle embedded in MP4";
 
     const ratio = (trimEnd - trimStart) / TOTAL_VID_SEC;
-    const fetched = Math.max(4.2, TOTAL_VID_MB * ratio);
+    const fetched = TOTAL_VID_MB * ratio;
     trimBytes.textContent = `${fetched.toFixed(1)} MB of ${TOTAL_VID_MB.toFixed(1)} MB (${(ratio * 100).toFixed(1)}%)`;
     drawTrimPreview();
   }
@@ -837,10 +813,7 @@
 
   trimHandleL.addEventListener("pointerdown", (e) => beginDrag("left", e));
   trimHandleR.addEventListener("pointerdown", (e) => beginDrag("right", e));
-  trimWindow.addEventListener("pointerdown", (e) => {
-    if (e.target === trimHandleL || e.target === trimHandleR) return;
-    beginDrag("move", e);
-  });
+  trimWindow.addEventListener("pointerdown", (e) => beginDrag("move", e));
 
   window.addEventListener("pointermove", (e) => {
     if (!dragMode) return;
