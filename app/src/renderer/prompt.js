@@ -21,6 +21,7 @@ let clipRun = Promise.resolve(); // the latest check of the range
 let clipSeq = 0;
 let subsFor = null; // request id whose subtitle checkboxes are shown
 let subsPick = new Set(); // ticked subtitle track ids for a single video
+let shownId = null; // request id the single form was last filled for
 
 function size(n) {
   if (!n) return "";
@@ -128,6 +129,8 @@ function renderSubs(e) {
 
 function renderSingle() {
   const e = single();
+  if (e.id !== shownId) closeEdits();
+  shownId = e.id;
   optionId ??= e.optionId;
   document.title = `Download ${e.title}`;
   $("title").textContent = e.title;
@@ -167,6 +170,16 @@ function renderSingle() {
   if (e.kind === "video") renderSubs(e);
   $("choose").hidden = !e.zip;
   showPicked();
+}
+
+// When rows are left out, the window can come back to one file that is not the one it opened with.
+// The typed name and the ZIP tree belong to the first file, so they go.
+function closeEdits() {
+  if (!$("zipBox").hidden) toggleFiles();
+  if (!$("nameRow").hidden) toggleRename();
+  tree = null;
+  $("zipBox").replaceChildren();
+  showError("");
 }
 
 // Says so when Downy already has this link, video or file, with a button to it. The download still works.
