@@ -249,6 +249,13 @@ if (process.platform === "win32") {
       payload.error.includes("ftp://x/?a=1&b=2"),
       `Expected error to contain full URL ftp://x/?a=1&b=2, got: ${payload.error}`,
     );
+
+    const lines = await runProcess(
+      psExe,
+      ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", `@(& '${path.join(temp, "bin", "downy.ps1")}' help list)[0]`],
+      { env: minimalEnv, cwd: temp, timeoutMs: 120000 },
+    );
+    assert.equal(lines.stdout, "Usage:\r\n", "Expected one string per line of output");
   });
 
   test("downy.ps1 preserves empty --name argument on node path in Windows PowerShell", async () => {

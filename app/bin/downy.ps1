@@ -96,7 +96,7 @@ try {
   $proc.WaitForExit()
   $outText = $stdoutTask.GetAwaiter().GetResult()
   $errText = $stderrTask.GetAwaiter().GetResult()
-  if ($outText.Length -gt 0) { Write-Output ($outText -replace "\r?\n$", "") }
+  if ($outText.Length -gt 0) { Write-Output ($outText -replace "\r?\n$", "" -split "\r?\n") }
   if ($errText.Length -gt 0) { [Console]::Error.Write($errText) }
   $exitCode = $proc.ExitCode
 } finally {
