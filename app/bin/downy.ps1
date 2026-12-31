@@ -45,40 +45,12 @@ if (-not (Test-Path -LiteralPath $appExe -PathType Leaf)) {
 $appExe = [System.IO.Path]::GetFullPath($appExe)
 
 function Quote-Win32Arg([string]$arg) {
-  $sb = New-Object System.Text.StringBuilder
-  [void]$sb.Append('"')
-  $backslashes = 0
-  foreach ($ch in $arg.ToCharArray()) {
-    if ($ch -eq '\') {
-      $backslashes++
-    } elseif ($ch -eq '"') {
-      [void]$sb.Append('\', $backslashes * 2 + 1)
-      [void]$sb.Append('"')
-      $backslashes = 0
-    } else {
-      if ($backslashes -gt 0) {
-        [void]$sb.Append('\', $backslashes)
-        $backslashes = 0
-      }
-      [void]$sb.Append($ch)
-    }
-  }
-  if ($backslashes -gt 0) {
-    [void]$sb.Append('\', $backslashes * 2)
-  }
-  [void]$sb.Append('"')
-  return $sb.ToString()
-}
-
-$allArgs = New-Object System.Collections.Generic.List[string]
-[void]$allArgs.Add($cli)
-foreach ($a in $args) {
-  [void]$allArgs.Add([string]$a)
+  '"' + ($arg -replace '(\\*)"', '$1$1\"' -replace '(\\*)\z', '$1$1') + '"'
 }
 
 $psi = New-Object System.Diagnostics.ProcessStartInfo
 $psi.FileName = $appExe
-$psi.Arguments = ($allArgs | ForEach-Object { Quote-Win32Arg $_ }) -join ' '
+$psi.Arguments = (@($cli) + $args | ForEach-Object { Quote-Win32Arg $_ }) -join ' '
 $psi.UseShellExecute = $false
 $psi.RedirectStandardOutput = $true
 $psi.RedirectStandardError = $true
