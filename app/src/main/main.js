@@ -322,6 +322,7 @@ if (!app.requestSingleInstanceLock()) {
     });
     scheduler.on("change", (view) => {
       win?.webContents.send("schedule", view);
+      for (const box of prompts.boxes) box.win?.webContents.send("schedule", view);
       if (view.countdown) {
         openCountdown();
         countdownWin?.webContents.send("schedule", view);
