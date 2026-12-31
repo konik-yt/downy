@@ -3,10 +3,11 @@ const assert = require("node:assert/strict");
 const fs = require("fs");
 const path = require("path");
 const { directoryOf, planRuns, chooseEntries, entryParts, extract, zipView } = require("../src/main/zip");
+const { cleanName } = require("../src/main/manager");
 const { makeZip, tempDir, randomBytes } = require("./helpers");
+const { place } = require("./manager-helpers");
 
-const reader = (body) => async (start, len) => body.subarray(start, start + len);
-const dirOf = (body) => directoryOf(reader(body), body.length);
+const dirOf = (body) => directoryOf(async (start, len) => body.subarray(start, start + len), body.length);
 
 const ENTRIES = [
   { name: "stored.txt", data: "plain bytes" },
@@ -125,15 +126,14 @@ test("chooseEntries keeps a whole-archive download unless a real subset is picke
 });
 
 test("entryParts drops parent folders, drive letters and device names", () => {
-  const clean = (s) => s.replace(/[<>:"|?*]/g, " ").trim();
-  assert.deepEqual(entryParts("../evil.txt", clean), ["evil.txt"]);
-  assert.deepEqual(entryParts("a/../../b\\..\\c.txt", clean), ["a", "b", "c.txt"]);
-  assert.deepEqual(entryParts("/etc/./passwd", clean), ["etc", "passwd"]);
-  assert.deepEqual(entryParts("C:\\Windows\\x.dll", clean), ["C", "Windows", "x.dll"]);
-  assert.deepEqual(entryParts("dev/CON", clean), ["dev", "_CON"]);
-  assert.deepEqual(entryParts("nul.txt", clean), ["_nul.txt"]);
-  assert.deepEqual(entryParts("lpt9.tar.gz", clean), ["_lpt9.tar.gz"]);
-  assert.deepEqual(entryParts("console.txt", clean), ["console.txt"]);
+  assert.deepEqual(entryParts("../evil.txt", cleanName), ["evil.txt"]);
+  assert.deepEqual(entryParts("a/../../b\\..\\c.txt", cleanName), ["a", "b", "c.txt"]);
+  assert.deepEqual(entryParts("/etc/./passwd", cleanName), ["etc", "passwd"]);
+  assert.deepEqual(entryParts("C:\\Windows\\x.dll", cleanName), ["C", "Windows", "x.dll"]);
+  assert.deepEqual(entryParts("dev/CON", cleanName), ["dev", "_CON"]);
+  assert.deepEqual(entryParts("nul.txt", cleanName), ["_nul.txt"]);
+  assert.deepEqual(entryParts("lpt9.tar.gz", cleanName), ["_lpt9.tar.gz"]);
+  assert.deepEqual(entryParts("console.txt", cleanName), ["console.txt"]);
 });
 
 // A job whose one run is the whole archive, as if every byte had been downloaded.
@@ -148,30 +148,20 @@ function runJob(t, list, picks) {
   });
 }
 
-const place = (marked = []) => ({
-  clean: (s) => s.replace(/[<>:"|?*]/g, " ").trim(),
-  unique: (p) => {
-    let q = p;
-    for (let k = 2; fs.existsSync(q); k++) q = p.replace(/(\.[^.\\/]*)?$/, ` (${k})$1`);
-    return q;
-  },
-  mark: (f) => marked.push(f),
-});
-
 test("extract unpacks stored, deflated and descriptor entries into a folder named after the archive", async (t) => {
   const { work, job } = await runJob(t, ENTRIES.slice(0, 5), [0, 2, 3, 4]);
   const out = path.join(work, "Downloads");
   fs.mkdirSync(out);
   fs.mkdirSync(path.join(out, "Pack")); // already taken
-  const marked = [];
-  const where = await extract(job, { dir: out, signal: new AbortController().signal, place: place(marked) });
+  const p = place();
+  const where = await extract(job, { dir: out, signal: new AbortController().signal, place: p });
   assert.equal(where, path.join(out, "Pack (2)"));
   for (const i of [0, 2, 3, 4]) {
     const e = ENTRIES[i];
     assert.ok(fs.readFileSync(path.join(where, ...e.name.split("/"))).equals(Buffer.from(e.data)), e.name);
   }
-  assert.equal(marked.length, 4, "every file is marked, not the folder");
-  assert.ok(!marked.includes(where));
+  assert.equal(p.marked.length, 4, "every file is marked, not the folder");
+  assert.ok(!p.marked.includes(where));
 });
 
 test("extract does not repeat a top folder named like the archive", async (t) => {

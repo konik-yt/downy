@@ -6,11 +6,9 @@ const fs = require("fs");
 const path = require("path");
 const fc = require("fast-check");
 const { directoryOf, entryParts, extract } = require("../src/main/zip");
+const { cleanName } = require("../src/main/manager");
 const { makeZip, tempDir } = require("./helpers");
-
-// The same cleaning the manager gives extract, from cleanName in manager.js.
-// eslint-disable-next-line no-control-regex
-const clean = (s) => String(s || "").replace(/[<>:"/\\|?*\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim().replace(/[. ]+$/, "");
+const { place } = require("./manager-helpers");
 
 // Parts of entry names that broke extraction before or could: parent folders, drive letters,
 // device names, names that clean to nothing and folders named like the archive.
@@ -22,7 +20,7 @@ const entryName = fc.tuple(fc.constantFrom("", "/", "\\", "C:\\", "../"), fc.arr
 
 // With the identity function too, so the rule holds without the manager cleaning each part.
 test("entryParts never gives a part that climbs out, names a device or holds a separator", () => {
-  const cleans = fc.constantFrom(clean, (s) => s);
+  const cleans = fc.constantFrom(cleanName, (s) => s);
   fc.assert(fc.property(fc.oneof(entryName, fc.string({ unit: "binary", maxLength: 40 })), cleans, (name, clean) => {
     const parts = entryParts(name, clean);
     for (const p of parts) {
@@ -35,19 +33,6 @@ test("entryParts never gives a part that climbs out, names a device or holds a s
     const at = path.join(root, ...parts);
     assert.ok(at === root || at.startsWith(root + path.sep), `${name} lands at ${at}`);
   }), { numRuns: 2000 });
-});
-
-const place = () => ({
-  clean,
-  unique: (p) => {
-    let q = p;
-    for (let k = 2; fs.existsSync(q); k++) q = p.replace(/(\.[^.\\/]*)?$/, ` (${k})$1`);
-    return q;
-  },
-  marked: [],
-  mark(f) {
-    this.marked.push(f);
-  },
 });
 
 function listAll(dir) {
@@ -68,26 +53,30 @@ test("extract puts every entry inside its folder with its bytes, drops a top fol
     async (archive, list, taken) => {
       const dir = path.join(work, String(run++));
       fs.mkdirSync(dir);
-      if (taken) fs.mkdirSync(path.join(dir, clean(archive.replace(/\.zip$/i, ""))));
+      if (taken) fs.mkdirSync(path.join(dir, cleanName(archive.replace(/\.zip$/i, ""))));
       const { body } = makeZip(list);
       const runFile = path.join(work, `run-${run}.bin`);
       fs.writeFileSync(runFile, body);
       const directory = await directoryOf(async (start, len) => body.subarray(start, start + len), body.length);
       const job = { zip: { archive, entries: directory.entries }, streams: [{ offset: 0, size: body.length, path: runFile }] };
+      const single = list.length === 1;
+      const names = list.map((e) => entryParts(e.name, cleanName));
+      const top = cleanName(archive.replace(/\.zip$/i, "")).toLowerCase();
+      const nested = names.every((n) => n.length > 1 && n[0].toLowerCase() === top);
+      // Unpacking may only fail when one entry is a file where another needs a folder.
+      const targets = names.map((n) => (nested ? n.slice(1) : n).join("/").toLowerCase());
+      const clash = !single && targets.some((a) => targets.some((b) => b.startsWith(a + "/")));
       const before = listAll(dir);
       const p = place();
       let where;
       try {
         where = await extract(job, { dir, signal: new AbortController().signal, place: p });
-      } catch {
+      } catch (err) {
+        assert.ok(clash, err.stack);
         assert.deepEqual(listAll(dir), before, "a failed extract leaves the folder as it was");
         return;
       }
-      const single = list.length === 1;
       const root = single ? dir : where;
-      const names = list.map((e) => entryParts(e.name, clean));
-      const top = clean(archive.replace(/\.zip$/i, "")).toLowerCase();
-      const nested = names.every((n) => n.length > 1 && n[0].toLowerCase() === top);
       assert.equal(p.marked.length, list.length);
       p.marked.forEach((file, k) => {
         const rel = path.relative(root, file);
