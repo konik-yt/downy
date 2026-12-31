@@ -176,6 +176,12 @@ test("planStream reads one small piece of the stream and plans the clip", async 
   assert.notEqual(log[0].headers["accept-encoding"], "gzip");
 });
 
+test("planStream replaces a Range and an Accept-Encoding header in any spelling", async (t) => {
+  const { base, log } = await fileServer(t, { "/v.mp4": { body: fragmentedMp4({ frags: evenFrags() }).file } });
+  await planStream({ url: `${base}/v.mp4`, headers: { "accept-encoding": "gzip", range: "bytes=5-6" } }, { start: 0, end: 5 }, {});
+  assert.deepEqual([log[0].range, log[0].headers["accept-encoding"]], ["bytes=0-65535", "identity"]);
+});
+
 test("planStream reads more when the index is past the first read", async (t) => {
   const { file, frags } = fragmentedMp4({ frags: evenFrags(), moov: 100 * 1024 });
   const { base, log } = await fileServer(t, { "/v.mp4": { body: file } });

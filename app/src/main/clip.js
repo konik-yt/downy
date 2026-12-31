@@ -4,7 +4,7 @@
 // files that begin with ftyp, moov and sidx. The sidx lists the byte size and duration of
 // every fragment, so the fragments that cover a clip can be fetched with Range requests.
 // Those bytes, behind the init bytes (everything before the first fragment), play as a file.
-const { AbortError } = require("./segmented");
+const { AbortError, headersFor } = require("./segmented");
 
 const HEAD = 64 * 1024; // the index sits in the first few KB, so one small read usually holds it
 const MAX_HEAD = 4 * 1024 * 1024; // give up looking for the index past this
@@ -171,8 +171,7 @@ function split(st, p) {
 
 async function fetchHead(st, bytes, { signal, refresh }) {
   for (let retried = false; ; retried = true) {
-    const headers = { ...st.headers, Range: `bytes=0-${bytes - 1}` };
-    delete headers["Accept-Encoding"];
+    const headers = headersFor(st, `bytes=0-${bytes - 1}`);
     let res;
     try {
       res = await fetch(st.url, { headers, signal });

@@ -8,6 +8,7 @@ const path = require("path");
 const zlib = require("zlib");
 const { Readable, Transform } = require("stream");
 const { pipeline } = require("stream/promises");
+const { headersFor } = require("./segmented");
 
 const SIG = { end64: 0x06064b50, locator64: 0x07064b50, central: 0x02014b50, local: 0x04034b50 };
 const END_SIG = Buffer.from([0x50, 0x4b, 0x05, 0x06]);
@@ -183,9 +184,7 @@ async function directoryOf(read, size) {
 }
 
 async function fetchRange(st, start, len, signal) {
-  const headers = { ...st.headers, Range: `bytes=${start}-${start + len - 1}` };
-  delete headers["Accept-Encoding"];
-  const res = await fetch(st.url, { headers, signal });
+  const res = await fetch(st.url, { headers: headersFor(st, `bytes=${start}-${start + len - 1}`), signal });
   if (res.status !== 206 || Number(/bytes (\d+)-/.exec(res.headers.get("content-range") || "")?.[1]) !== start) {
     res.body?.cancel().catch(() => {});
     throw new Error(`The server answered ${res.status} to a range request`);

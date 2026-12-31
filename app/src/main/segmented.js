@@ -62,9 +62,9 @@ function split(size, n) {
 // Bytes per second of one connection on a network, or 0 before it has sent anything.
 const speed = (slot) => (slot.secs ? slot.bytes / slot.secs : 0);
 
+// fetch joins the values of two headers that differ only in case, so any spelling of these two goes.
 function headersFor(st, range) {
-  const h = { ...st.headers };
-  delete h["Accept-Encoding"];
+  const h = Object.fromEntries(Object.entries(st.headers || {}).filter(([name]) => !/^(accept-encoding|range)$/i.test(name)));
   if (range) h.Range = range;
   return h;
 }
@@ -457,4 +457,4 @@ function streamBytes(st) {
   return st.segments.reduce((n, s) => n + Math.max(0, Math.min(s.pos, s.end + 1) - s.start), 0);
 }
 
-module.exports = { downloadStream, streamDone, streamBytes, probe, AbortError };
+module.exports = { downloadStream, streamDone, streamBytes, probe, headersFor, AbortError };
