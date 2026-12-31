@@ -97,6 +97,7 @@ window.fileTree = (files, { size, onChange }) => {
     open.type = "button";
     open.append(el("span", "ft-arrow"), el("span", "ft-text", node.name));
     open.onclick = () => {
+      if (filter.value.trim()) return; // a filter keeps every folder it shows open
       node.open = !node.open;
       draw();
     };
@@ -216,6 +217,7 @@ window.fileTree = (files, { size, onChange }) => {
     if (e.key === "Escape" && filter.value) {
       e.preventDefault();
       e.stopPropagation();
+      clearTimeout(wait);
       filter.value = "";
       draw();
     }
