@@ -416,5 +416,5 @@ class InfoCache {
 
 module.exports = {
   isYoutubeUrl, isHttpUrl, singleVideoId, isSingleVideo, playlistUrl, parseListing, QUALITIES, quality, publicQualities, pickOption,
-  humanSize, buildOptions, publicOptions, storyboard, cookieFile, InfoCache, TTL,
+  humanSize, buildOptions, publicOptions, storyboard, cookieFile, InfoCache, TTL, CHILD_ENV,
 };

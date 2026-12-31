@@ -7,7 +7,7 @@ const crypto = require("crypto");
 const { spawn, execFile } = require("child_process");
 const { EventEmitter } = require("events");
 const tools = require("./tools");
-const { buildOptions, isYoutubeUrl, quality, pickOption, TTL: INFO_TTL } = require("./formats");
+const { buildOptions, isYoutubeUrl, singleVideoId, quality, pickOption, TTL: INFO_TTL, CHILD_ENV } = require("./formats");
 const { downloadStream, streamDone, streamBytes, probe, AbortError } = require("./segmented");
 const { Limiter, tightest } = require("./limiter");
 const { LIMITS } = require("./settings");
@@ -23,14 +23,9 @@ const FINISHED = new Set(["done", "error", "cancelled"]);
 // Files that can join a batch: waiting, paused and failed ones.
 const BATCHABLE = new Set(["queued", "paused", "error"]);
 const EMPTY_SEGMENTS = Object.freeze([]);
-const YOUTUBE_HOSTS = /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com)$/i;
-const YOUTU_BE_HOST = /(^|\.)youtu\.be$/i;
-const ID_RE = /^[\w-]+$/;
 // The queue runs by order: lowest first. Files from older versions use their created time.
 const byOrder = (a, b) => a.order - b.order || a.created - b.created;
 const PROGRESS_RE = /^DOWNY\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|(.*)$/;
-
-const CHILD_ENV = { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" };
 
 // Writes the Mark of the Web that browsers put on downloads, so Windows treats the
 // file as coming from the internet: SmartScreen checks programs, and Office opens
@@ -106,14 +101,8 @@ function linkKey(url) {
   } catch {
     return "";
   }
-  if ((u.protocol === "https:" || u.protocol === "http:") && YOUTUBE_HOSTS.test(u.hostname)) {
-    let id = "";
-    const parts = u.pathname.split("/").filter(Boolean);
-    if (YOUTU_BE_HOST.test(u.hostname)) id = parts[0] || "";
-    else if (parts[0] === "watch") id = u.searchParams.get("v") || "";
-    else if (parts[0] === "shorts" || parts[0] === "live") id = parts[1] || "";
-    if (ID_RE.test(id)) return `youtube:${id}`;
-  }
+  const videoId = singleVideoId(u.href);
+  if (videoId) return `youtube:${videoId}`;
   u.hash = "";
   const href = u.href;
   return href.endsWith("/") ? href.slice(0, -1) : href;
@@ -250,6 +239,13 @@ function killTree(proc) {
   if (!proc || proc.exitCode !== null) return;
   if (process.platform === "win32") execFile("taskkill", ["/T", "/F", "/PID", String(proc.pid)], { windowsHide: true }, () => {});
   else proc.kill("SIGKILL");
+}
+
+// The link that newly read info has for a stream's format.
+function freshLink(info, st) {
+  const f = (info.formats || []).find((x) => String(x.format_id) === st.formatId);
+  if (!f) throw new Error("YouTube no longer offers this format. Remove the download and start it again.");
+  return { url: f.url, headers: f.http_headers || {} };
 }
 
 // The fields a job takes from a video's info and the format chosen for it.
@@ -1607,16 +1603,11 @@ class Manager extends EventEmitter {
   }
 
   targetName(j) {
-    if (j.customName) {
-      const ext = this.extFor(j);
-      if (j.kind === "file") {
-        const name = safeFileName(j.customName);
-        return ext && !path.extname(name) ? `${name}.${ext}` : name;
-      }
-      return `${this.ytdlpBase(j)}.${ext}`;
-    }
-    if (j.kind === "file") return safeFileName(j.filename);
-    return `${this.ytdlpBase(j)}.${this.extFor(j)}`;
+    const ext = this.extFor(j);
+    if (j.kind !== "file") return `${this.ytdlpBase(j)}.${ext}`;
+    if (!j.customName) return safeFileName(j.filename);
+    const name = safeFileName(j.customName);
+    return ext && !path.extname(name) ? `${name}.${ext}` : name;
   }
 
   async run(j, rt) {
@@ -1687,22 +1678,13 @@ class Manager extends EventEmitter {
       throw Object.assign(new Error("The download link stopped working. Start the download again from the website."), { retry: false });
     }
     if (route && !route.primary) {
-      const entry = await this.cache.get(j.url, { fresh: true, sourceAddress: route.address });
-      for (const st of j.streams) {
-        const f = (entry.info.formats || []).find((x) => String(x.format_id) === st.formatId);
-        if (!f) throw new Error("YouTube no longer offers this format. Remove the download and start it again.");
-        st.links = { ...st.links, [route.address]: { url: f.url, headers: f.http_headers || {} } };
-      }
+      const { info } = await this.cache.get(j.url, { fresh: true, sourceAddress: route.address });
+      for (const st of j.streams) st.links = { ...st.links, [route.address]: freshLink(info, st) };
       return;
     }
     const entry = await this.cache.get(j.url, { fresh: true });
     j.infoFile = entry.file;
-    for (const st of j.streams) {
-      const f = (entry.info.formats || []).find((x) => String(x.format_id) === st.formatId);
-      if (!f) throw new Error("YouTube no longer offers this format. Remove the download and start it again.");
-      st.url = f.url;
-      st.headers = f.http_headers || {};
-    }
+    for (const st of j.streams) Object.assign(st, freshLink(entry.info, st));
     this.saveSoon();
   }
 
@@ -1767,18 +1749,7 @@ class Manager extends EventEmitter {
     }
     const out = claim(path.join(this.targetDir(j), this.targetName(j)));
     if (j.kind === "file") {
-      const from = j.streams[0].path;
-      try {
-        await fs.promises.rename(from, out);
-      } catch {
-        // The download folder is on another drive. Copy without blocking the app; cleanup removes the original.
-        try {
-          await fs.promises.copyFile(from, out);
-        } catch (e) {
-          removeQuietly(out);
-          throw e;
-        }
-      }
+      await moveFile(j.streams[0].path, out); // cleanup removes a part file that had to be copied
       j.filepath = out;
       return;
     }
