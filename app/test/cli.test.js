@@ -153,6 +153,20 @@ test("--dir refuses every spelling of a network path", () => {
   }
 });
 
+test("a DOWNY_APP that does not exist is reported instead of starting another copy", async () => {
+  const missing = path.join(os.tmpdir(), "no-such-folder", "Downy.exe");
+  const client = createClient({
+    port: await freePort(),
+    userDataDir: os.tmpdir(),
+    env: { DOWNY_APP: missing },
+    spawnFn: () => assert.fail("must not start another copy"),
+  });
+  await assert.rejects(
+    () => client.list(),
+    (err) => err.exitCode === EXIT.APP_UNREACHABLE && err.message.includes(missing),
+  );
+});
+
 test("parseRate and parseArgs validate rates, options, and commands", () => {
   assert.equal(parseRate("0"), 0);
   assert.equal(parseRate("1024"), 1024);

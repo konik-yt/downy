@@ -51,7 +51,13 @@ function readToken(userDataDir) {
 }
 
 function findAppLauncher({ env = process.env, baseDir = __dirname } = {}) {
-  if (env.DOWNY_APP && fs.existsSync(env.DOWNY_APP)) {
+  if (env.DOWNY_APP) {
+    if (!fs.existsSync(env.DOWNY_APP)) {
+      throw new CliError(`Downy is not running and DOWNY_APP points to a file that does not exist: ${env.DOWNY_APP}`, {
+        code: "APP_UNREACHABLE",
+        exitCode: EXIT.APP_UNREACHABLE,
+      });
+    }
     return { command: env.DOWNY_APP, args: ["--tray"] };
   }
 
