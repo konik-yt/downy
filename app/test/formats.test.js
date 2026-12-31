@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("fs");
 const path = require("path");
 const {
-  isYoutubeUrl, isHttpUrl, isSingleVideo, playlistUrl, parseListing, pickOption, QUALITIES, publicQualities,
+  isYoutubeUrl, isHttpUrl, singleVideoId, isSingleVideo, playlistUrl, parseListing, pickOption, QUALITIES, publicQualities,
   humanSize, buildOptions, publicOptions, cookieFile, storyboard, InfoCache, TTL,
 } = require("../src/main/formats");
 const { tempDir } = require("./helpers");
@@ -304,6 +304,18 @@ test("playlistUrl names the playlist or the channel tab a link points at", () =>
     [undefined, null],
   ];
   for (const [url, want] of cases) assert.equal(playlistUrl(url), want, String(url));
+});
+
+test("singleVideoId reads the id from every kind of video link", () => {
+  const id = "dQw4w9WgXcQ";
+  for (const url of [
+    `https://youtu.be/${id}`, `https://youtu.be/watch?v=${id}`, `https://youtu.be/shorts/${id}`,
+    `https://www.youtube.com/embed/${id}?start=5`, `https://www.youtube-nocookie.com/embed/${id}`,
+  ]) assert.equal(singleVideoId(url), id, url);
+  for (const url of [
+    `https://youtu.be/playlist?list=${PL}`, `https://www.youtube.com/embed/videoseries?list=${PL}`,
+    "https://www.youtube.com/embed/live_stream?channel=UCYO_jab_esuFRV4b17AJtAw", "https://youtu.be/watch",
+  ]) assert.equal(singleVideoId(url), "", url);
 });
 
 test("isSingleVideo is true for one video and false for everything else", () => {

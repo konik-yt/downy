@@ -35,16 +35,17 @@ function isHttpUrl(url) {
   return !!parseHttpUrl(url);
 }
 
-// The id of a link to one video: /watch?v=, youtu.be/<id>, /shorts/<id> or /live/<id>. Empty for anything else.
+// The id of a link to one video: /watch?v=, youtu.be/<id>, /shorts/<id>, /live/<id> or /embed/<id>.
+// Empty for anything else, such as youtu.be/playlist and /embed/videoseries, which name a playlist.
 function singleVideoId(url) {
   const u = parseHttpUrl(url);
   if (!u || !YOUTUBE_HOSTS.test(u.hostname)) return "";
   const parts = u.pathname.split("/").filter(Boolean);
   let id = "";
-  if (YOUTU_BE_HOST.test(u.hostname)) id = parts[0] || "";
-  else if (parts[0] === "watch") id = u.searchParams.get("v") || "";
-  else if (parts[0] === "shorts" || parts[0] === "live") id = parts[1] || "";
-  return /^[\w-]+$/.test(id) ? id : "";
+  if (parts[0] === "watch") id = u.searchParams.get("v") || "";
+  else if (parts[0] === "shorts" || parts[0] === "live" || parts[0] === "embed") id = parts[1] || "";
+  else if (YOUTU_BE_HOST.test(u.hostname)) id = parts[0] || "";
+  return /^(?!(playlist|videoseries|live_stream)$)[\w-]+$/.test(id) ? id : "";
 }
 
 const isSingleVideo = (url) => !!singleVideoId(url);
