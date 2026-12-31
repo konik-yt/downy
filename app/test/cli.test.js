@@ -8,6 +8,7 @@ const path = require("path");
 const { EXIT } = require("../src/cli/errors");
 const { run: runCliInProcess } = require("../src/cli/downy");
 const { createClient, resolvePort } = require("../src/cli/client");
+const { formatDownloadTable } = require("../src/cli/format");
 const { parseArgs, parseRate, COMMANDS, GLOBAL_OPTIONS } = require("../src/cli/parse");
 const { APP_DIR, freePort, parseSingleJson, assertErrorJson } = require("./cli-helpers");
 
@@ -204,6 +205,18 @@ test("an option value that looks like --json does not pick the error format", as
   // A real --json still counts, even after the word that failed.
   assert.equal(JSON.parse(await errorFor(["status", "id", "--name", "--json"], true)).code, "USAGE");
   assert.equal(JSON.parse(await errorFor(["nonsense", "--json"], true)).code, "USAGE");
+});
+
+test("sizes keep their zeros and move to the next unit when they round up to 1024", () => {
+  const sizeOf = (bytesDone) => /(\S+ [KMGT]?B) \/ \?/.exec(formatDownloadTable([{ id: "a", bytesDone }]))[1];
+  assert.equal(sizeOf(100), "100 B");
+  assert.equal(sizeOf(1536), "1.5 KB");
+  assert.equal(sizeOf(100 * 1024), "100 KB");
+  assert.equal(sizeOf(500 * 1024 ** 2), "500 MB");
+  assert.equal(sizeOf(1.25 * 1024 ** 3), "1.25 GB");
+  assert.equal(sizeOf(1023.95 * 1024), "1 MB");
+  assert.equal(sizeOf(1023.95 * 1024 ** 2), "1 GB");
+  assert.equal(sizeOf(1023.99 * 1024 ** 3), "1 TB");
 });
 
 test("parseRate and parseArgs validate rates, options, and commands", () => {
