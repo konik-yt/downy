@@ -1048,13 +1048,13 @@
   const copyBtn = document.getElementById("copyBuildBtn");
   const copyLabel = document.getElementById("copyBuildLabel");
   const buildCommands = document.getElementById("buildCommands");
+  let copyTimer = 0;
 
   copyBtn.addEventListener("click", async () => {
     const text = buildCommands.textContent.trim();
     try {
       await navigator.clipboard.writeText(text);
       morphText(copyLabel, "Copied");
-      setTimeout(() => morphText(copyLabel, "Copy"), 1800);
     } catch {
       const range = document.createRange();
       range.selectNodeContents(buildCommands);
@@ -1062,8 +1062,9 @@
       sel?.removeAllRanges();
       sel?.addRange(range);
       morphText(copyLabel, "Selected");
-      setTimeout(() => morphText(copyLabel, "Copy"), 1800);
     }
+    clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => morphText(copyLabel, "Copy"), 1800);
   });
 
   /* -------------------------------------- live latest GitHub release lookup */
