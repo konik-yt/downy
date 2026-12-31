@@ -13,6 +13,32 @@ const CMD_SHIM_PATH = path.join(APP_DIR, "bin", "downy.cmd");
 
 const PS1_SHIM_PATH = path.join(APP_DIR, "bin", "downy.ps1");
 
+const noSh = process.platform === "win32" && spawnSync("where.exe", ["sh.exe"], { windowsHide: true }).status !== 0;
+test("under WSL the downy script passes the DOWNY_ variables on to Downy.exe", { skip: noSh && "sh is not installed" }, async (t) => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "downy-cli-wsl-"));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const bin = path.join(temp, "resources", "bin");
+  fs.cpSync(path.join(APP_DIR, "bin"), bin, { recursive: true });
+  fs.cpSync(path.join(APP_DIR, "src", "cli"), path.join(temp, "resources", "cli"), { recursive: true });
+  // WSL only hands Windows programs the variables that WSLENV names.
+  fs.writeFileSync(path.join(temp, "Downy.exe"), '#!/bin/sh\necho "$WSLENV"\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, "wslpath"), '#!/bin/sh\necho "$2"\n', { mode: 0o755 });
+
+  const wslenv = async (own) => {
+    const res = await runProcess("sh", ["-c", 'PATH="$PWD:$PATH" exec ./downy status'], {
+      cwd: bin,
+      env: { ...process.env, WSL_DISTRO_NAME: "Ubuntu", WSLENV: own },
+    });
+    assert.equal(res.code, 0, res.stderr);
+    return res.stdout.trim().split(":");
+  };
+  const names = ["DOWNY_PORT", "DOWNY_USER_DATA", "DOWNY_APP", "DOWNY_NO_AUTOSTART", "DOWNY_START_TIMEOUT_MS", "ELECTRON_RUN_AS_NODE"];
+  assert.deepEqual((await wslenv("")).sort(), [...names].sort());
+  // A variable the user already shares keeps their flags.
+  const shared = ["EDITOR", "DOWNY_USER_DATA/p"];
+  assert.deepEqual((await wslenv(shared.join(":"))).sort(), [...shared, ...names.filter((n) => n !== "DOWNY_USER_DATA")].sort());
+});
+
 if (process.platform === "win32") {
   // Windows PowerShell 5.1 comes with Windows. PowerShell 7 (pwsh) is tested where it is installed.
   for (const shell of ["powershell.exe", "pwsh.exe"]) {
