@@ -6,6 +6,7 @@ const { isHttpUrl, playlistUrl, buildOptions, publicOptions } = require("./forma
 const { LIMITS } = require("./settings");
 const { testVar } = require("./dev");
 const { parseGrab } = require("./grab");
+const { cleanName } = require("./manager");
 
 const HOST = "127.0.0.1";
 const PORT = Number(testVar("DOWNY_PORT") || 9614);
@@ -185,9 +186,7 @@ function startServer({ manager, cache, settings, tools, prompts, actions, token,
             custom.dir = data.dir;
           }
           if (data.name !== undefined && data.name !== null && data.name !== "") {
-            // eslint-disable-next-line no-control-regex
-            const cleanedName = typeof data.name === "string" ? data.name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim().replace(/[. ]+$/, "") : "";
-            if (typeof data.name !== "string" || /[\\/]/.test(data.name) || !cleanedName || data.name === "." || data.name === "..") {
+            if (typeof data.name !== "string" || /[\\/]/.test(data.name) || !cleanName(data.name)) {
               return send(req, res, 400, { error: "File name must be a valid name without path separators", code: "INVALID_OPTION" });
             }
             custom.name = data.name;

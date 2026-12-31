@@ -1976,4 +1976,4 @@ class Manager extends EventEmitter {
   }
 }
 
-module.exports = { Manager, linkKey };
+module.exports = { Manager, linkKey, cleanName };
