@@ -121,7 +121,7 @@ function readIndex(buf) {
   const sidx = boxes.find((b) => b.type === "sidx");
   if (moov && sidx) {
     if (moov.at > sidx.at) return null;
-    const need = Math.max(moov.at + moov.size, sidx.at + sidx.size);
+    const need = sidx.at + sidx.size;
     if (need > buf.length) return { need };
     const index = readSidx(buf, sidx);
     return index && { ...index, initEnd: moov.at + moov.size };
@@ -172,24 +172,18 @@ function split(st, p) {
 async function fetchHead(st, bytes, { signal, refresh }) {
   for (let retried = false; ; retried = true) {
     const headers = headersFor(st, `bytes=0-${bytes - 1}`);
-    let res;
     try {
-      res = await fetch(st.url, { headers, signal });
-    } catch (e) {
-      if (signal?.aborted) throw new AbortError();
-      throw e;
-    }
-    if ((res.status === 403 || res.status === 410) && !retried) {
-      res.body?.cancel().catch(() => {});
-      await refresh();
-      continue;
-    }
-    if (res.status !== 206) {
-      res.body?.cancel().catch(() => {});
-      if (res.status === 200) return null; // no Range support, so the stream stays whole
-      throw new Error(`The server answered ${res.status}`);
-    }
-    try {
+      const res = await fetch(st.url, { headers, signal });
+      if ((res.status === 403 || res.status === 410) && !retried) {
+        res.body?.cancel().catch(() => {});
+        await refresh();
+        continue;
+      }
+      if (res.status !== 206) {
+        res.body?.cancel().catch(() => {});
+        if (res.status === 200) return null; // no Range support, so the stream stays whole
+        throw new Error(`The server answered ${res.status}`);
+      }
       return Buffer.from(await res.arrayBuffer());
     } catch (e) {
       if (signal?.aborted) throw new AbortError();

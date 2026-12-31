@@ -198,7 +198,7 @@ async function transfer(st, opts) {
 
 function runWorkers(st, fh, opts) {
   const { signal, onBytes, refresh, refreshRoute, routes } = opts;
-  const connections = () => Math.max(1, opts.connections);
+  const connections = Math.max(1, opts.connections);
   const pool = routes?.length >= 2
     ? routes.map((route) => ({ route, running: 0, dead: false, refreshed: false, refreshing: null, agent: route.primary ? null : agentFor(route.address), bytes: 0, secs: 0 }))
     : null;
@@ -261,7 +261,7 @@ function runWorkers(st, fh, opts) {
     const pickSlot = (spread) => {
       let best = null;
       for (const s of pool) {
-        if (s.dead || s.running >= connections()) continue;
+        if (s.dead || s.running >= connections) continue;
         if (!best || (spread ? s.running < best.running : speed(s) > speed(best))) best = s;
       }
       return best;
@@ -272,7 +272,7 @@ function runWorkers(st, fh, opts) {
         if (!running) finish();
         return;
       }
-      while (pool ? true : running < connections()) {
+      while (pool ? true : running < connections) {
         const free = st.segments.find((s) => !s.busy && s.pos <= s.end);
         const slot = pool ? pickSlot(!!free) : null;
         if (pool && !slot) break;
@@ -389,7 +389,6 @@ function runWorkers(st, fh, opts) {
               if (tp) await tp;
             }
           } finally {
-            seg.writing = 0;
             if (!ended) reader.cancel().catch(() => {});
             reader.releaseLock();
           }

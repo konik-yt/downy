@@ -57,7 +57,7 @@ function pickFile(files) {
 
 // YouTube makes every machine translation by adding tlang to the link of the original captions.
 function translated(url) {
-  if (typeof url !== "string" || !url.includes("tlang")) return false;
+  if (!url.includes("tlang")) return false;
   try {
     return new URL(url).searchParams.has("tlang");
   } catch {
@@ -96,7 +96,7 @@ function tracks(info) {
     }
     if (auto.length > 1) auto.sort(byName);
   }
-  return manual.length && auto.length ? manual.concat(auto) : manual.length ? manual : auto;
+  return [...manual, ...auto];
 }
 
 // What the windows get: no links, since they expire and the renderer has no use for them.

@@ -18,8 +18,7 @@ const CHILD_ENV = { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" }
 function parseHttpUrl(url) {
   if (typeof url !== "string" || !HTTP_START.test(url)) return null;
   try {
-    const u = new URL(url);
-    return u.protocol === "https:" || u.protocol === "http:" ? u : null;
+    return new URL(url);
   } catch {
     return null;
   }
@@ -333,7 +332,7 @@ class InfoCache {
     const list = this.keepCookies(url, cookies);
     const key = sourceAddress ? `${url} via ${sourceAddress}` : url;
     const hit = this.entries.get(key);
-    if (!fresh && hit && Date.now() - hit.at < TTL) return hit;
+    if (!fresh && hit) return hit;
     if (this.pending.has(key)) return this.pending.get(key);
     const job = this.extract(url, list, sourceAddress).then(async (info) => {
       // A new name each time, since a running yt-dlp may be reading the last file. The video id
