@@ -54,13 +54,15 @@ async function refresh() {
 
 $("manager").onclick = () => send({ type: "manager" });
 
-// A YouTube playlist, a channel's videos, shorts or live tab, or a video in a playlist. Downy checks the link again.
-const CHANNEL = /^\/(@[^/]+|(channel|c|user)\/[^/]+)(\/(videos|shorts|streams))?\/?$/;
+// A YouTube playlist, a channel's videos, shorts or live tab, or a video in a playlist. Downy checks the
+// link again with playlistUrl() in app/src/main/formats.js, which must accept the same links.
+const CHANNEL = /^\/(@[\w.%-]+|(channel|c|user)\/[\w.%-]+)(\/(videos|shorts|streams))?\/?$/;
 function listable(url) {
   try {
     const u = new URL(url);
-    if (!/(^|\.)youtube\.com$/.test(u.hostname)) return false;
-    return u.searchParams.has("list") || CHANNEL.test(u.pathname);
+    if (!/(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com)$/.test(u.hostname)) return false;
+    if (/^[\w-]+$/.test(u.searchParams.get("list") || "")) return true;
+    return /(^|\.)youtube\.com$/.test(u.hostname) && CHANNEL.test(u.pathname);
   } catch {
     return false;
   }
