@@ -28,13 +28,13 @@ class Updater extends EventEmitter {
     autoUpdater.autoInstallOnAppQuit = false; // main.js installs after saving the downloads
     autoUpdater.logger = null;
 
-    autoUpdater.on("checking-for-update", () => this.set({ status: this.state.status === "ready" ? "ready" : "checking", error: null }));
+    autoUpdater.on("checking-for-update", () => this.set({ status: "checking", error: null }));
     autoUpdater.on("update-not-available", () => this.set({ status: "latest", version: null }));
     autoUpdater.on("update-available", (info) => this.set({ status: "downloading", version: info.version, percent: 0 }));
     autoUpdater.on("download-progress", (p) => this.set({ status: "downloading", percent: Math.round(p.percent || 0) }));
     autoUpdater.on("update-downloaded", (info) => this.set({ status: "ready", version: info.version, percent: 100 }));
     autoUpdater.on("error", (e) => {
-      if (this.state.status === "ready") return; // a later check failing does not undo a finished download
+      if (this.state.status === "ready") return; // tidying up after a finished download can still fail
       this.set({ status: "error", error: friendly(e) });
     });
   }
@@ -54,9 +54,7 @@ class Updater extends EventEmitter {
     if (!this.au || ["checking", "downloading", "ready"].includes(this.state.status)) return this.state;
     try {
       await this.au.checkForUpdates();
-    } catch (e) {
-      this.set({ status: "error", error: friendly(e) });
-    }
+    } catch {} // the "error" event has already set the state
     return this.state;
   }
 
