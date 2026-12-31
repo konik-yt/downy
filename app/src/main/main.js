@@ -168,16 +168,19 @@ if (!app.requestSingleInstanceLock()) {
     if (win.isMinimized()) win.restore();
     win.show();
     win.focus();
-    if (focusId) win.webContents.send("focus-download", focusId);
+    if (focusId) whenLoaded(() => win?.webContents.send("focus-download", focusId));
   }
 
-  // Opens the playlist picker for a link the extension sent. A window that was just created
-  // has no page to receive it yet.
-  function showPlaylist(url) {
-    show();
-    const send = () => win?.webContents.send("playlist", url);
+  // A window that was just created has no page to receive a message yet.
+  function whenLoaded(send) {
     if (win.webContents.isLoading()) win.webContents.once("did-finish-load", send);
     else send();
+  }
+
+  // Opens the playlist picker for a link the extension sent.
+  function showPlaylist(url) {
+    show();
+    whenLoaded(() => win?.webContents.send("playlist", url));
   }
 
   // The last page from the link grabber: { listing, cookies, userAgent }. Cookies stay in memory only.
@@ -192,9 +195,7 @@ if (!app.requestSingleInstanceLock()) {
       have = g.listing.entries.filter((e) => owned.has(e.url)).map((e) => e.id);
     }
     show();
-    const send = () => win?.webContents.send("grab", { ...g.listing, have });
-    if (win.webContents.isLoading()) win.webContents.once("did-finish-load", send);
-    else send();
+    whenLoaded(() => win?.webContents.send("grab", { ...g.listing, have }));
   }
 
   function reveal(id, select = true) {
