@@ -578,15 +578,6 @@ class Manager extends EventEmitter {
     return keep;
   }
 
-  folderCounts() {
-    const counts = {};
-    for (const j of this.jobs.values()) {
-      const dir = j.dir || j.folder;
-      if (j.status === "done") counts[dir] = (counts[dir] || 0) + 1;
-    }
-    return counts;
-  }
-
   // Downloads that already have, or are getting, the same thing: the same link or YouTube video, or for a
   // file the same name and size, which catches signed links that differ on every click. A finished
   // download counts only while its file is still on disk. Failed and cancelled downloads don't count.
@@ -1445,12 +1436,6 @@ class Manager extends EventEmitter {
 
   // --------------------------------------------------------------- schedule
 
-  activeCount() {
-    let n = 0;
-    for (const j of this.jobs.values()) if (ACTIVE.has(j.status)) n++;
-    return n;
-  }
-
   // A one-at-a-time batch takes one slot at most. When the line reaches one of its files,
   // the batch starts its own next file, the waiting one with the lowest place in the batch.
   // An all-together batch runs like any other waiting files.
@@ -2077,4 +2062,4 @@ class Manager extends EventEmitter {
   }
 }
 
-module.exports = { Manager, FINISHED, ACTIVE, linkKey };
+module.exports = { Manager, linkKey };

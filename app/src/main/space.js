@@ -160,4 +160,4 @@ function fullMessage(needs) {
   return `Not enough space on ${names.join(" or ") || "the drive"}. Free some space, then try again.`;
 }
 
-module.exports = { spaceNeeds, findShort, shortMessage, fullMessage, freeBytes, isFull, toolError, sizes, driveName };
+module.exports = { spaceNeeds, findShort, shortMessage, fullMessage, freeBytes, isFull, toolError, sizes };
