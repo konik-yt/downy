@@ -88,6 +88,33 @@ test("a ZIP job with a damaged entry fails with a clear error and leaves no fold
   assert.deepEqual(fs.readdirSync(downloads), []);
 });
 
+test("two ZIP jobs that unpack a file with the same name together both keep it", async (t) => {
+  const zips = ["one", "two"].map((data) => makeZip([{ name: "note.txt", data }, { name: "rest.bin", data: randomBytes(1.5 * MB) }]).body);
+  const { base } = await fileServer(t, { "/1/Pack.zip": { body: zips[0] }, "/2/Pack.zip": { body: zips[1] } });
+  const { m, downloads } = manager(t, tempDir(t));
+  const chosen = [];
+  for (const k of [1, 2]) {
+    const { draft, dir } = await zipDraft(m, `${base}/${k}`);
+    chosen.push(chooseEntries(draft, dir, [0]));
+  }
+
+  // Neither job writes its file before both have picked a name.
+  const { writeFile } = fs.promises;
+  let waiting = 0;
+  let go;
+  const both = new Promise((resolve) => (go = resolve));
+  t.mock.method(fs.promises, "writeFile", async (...args) => {
+    if (++waiting === 2) go();
+    await both;
+    return writeFile(...args);
+  });
+  const jobs = chosen.map((c) => m.commit(c));
+  await until(() => jobs.every((j) => ["done", "error"].includes(m.get(j.id).status)), "both jobs ended");
+  assert.deepEqual(jobs.map((j) => m.get(j.id).error), ["", ""]);
+  assert.deepEqual(jobs.map((j) => fs.readFileSync(m.get(j.id).filepath, "utf8")), ["one", "two"]);
+  assert.deepEqual(fs.readdirSync(downloads).sort(), ["note (2).txt", "note.txt"]);
+});
+
 test("a ZIP job pauses, comes back after a restart and finishes", async (t) => {
   const { body, entries } = makeZip(ENTRIES);
   const server = await fileServer(t, { "/Pack.zip": { body } });

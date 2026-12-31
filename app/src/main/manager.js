@@ -141,9 +141,10 @@ function delIndex(map, key, job) {
   if (!set.size) map.delete(key);
 }
 
+const pathKey = (p) => (process.platform === "win32" ? p.toLowerCase() : p);
+
 function uniquePath(file, reserved) {
-  const key = (p) => (process.platform === "win32" ? p.toLowerCase() : p);
-  const taken = (p) => (reserved && reserved.has(key(p))) || fs.existsSync(p);
+  const taken = (p) => reserved.has(pathKey(p)) || fs.existsSync(p);
   if (!taken(file)) return file;
   const { dir, name, ext } = path.parse(file);
   for (let i = 2; ; i++) {
@@ -287,7 +288,7 @@ class Manager extends EventEmitter {
     // id -> the browser's Cookie header for a file download. Never saved, so after a
     // restart the download goes on without it.
     this.cookies = new Map();
-    // Target file paths currently being claimed by concurrent imports or finishes.
+    // Keys of the file paths that imports and finishing downloads have picked and may not have written yet.
     this.reservedPaths = new Set();
     // Caps all downloads together. A download with a limit of its own also has a Limiter of its own, in its runtime.
     this.limit = new Limiter(this.globalRate());
@@ -870,6 +871,22 @@ class Manager extends EventEmitter {
     return job;
   }
 
+  // Runs save with a claim(file) that returns a free path for the file. Until save ends, no other import or
+  // finishing download gets that path, even while nothing is on disk there.
+  async claimPaths(save) {
+    const claimed = [];
+    try {
+      return await save((file) => {
+        const free = uniquePath(file, this.reservedPaths);
+        claimed.push(pathKey(free));
+        this.reservedPaths.add(pathKey(free));
+        return free;
+      });
+    } finally {
+      for (const key of claimed) this.reservedPaths.delete(key);
+    }
+  }
+
   // Imports a download that only the browser could fetch (such as blob:, data:, POST or bot-gated files)
   // once Chrome finishes saving it, moving it into Downy's Downloads folder.
   async importFile({ filepath, url = "", filename = "", mime = "", incognito = false }) {
@@ -930,28 +947,22 @@ class Manager extends EventEmitter {
       realDestDir = await (fs.promises.realpath.native ? fs.promises.realpath.native(destDir) : fs.promises.realpath(destDir));
     } catch {}
     const sameDir = norm(path.dirname(realSrc)) === norm(realDestDir);
-    const keyOf = (p) => (process.platform === "win32" ? p.toLowerCase() : p);
     let dest;
     if (sameDir && path.basename(src).toLowerCase() === name.toLowerCase()) {
       dest = src;
     } else {
-      // Reserve and claim atomically so concurrent imports with the same name never overwrite each other.
-      const base = path.join(destDir, name);
-      let reservedKey = "";
-      try {
+      dest = await this.claimPaths(async (claim) => {
+        let to;
         for (;;) {
-          if (reservedKey) this.reservedPaths.delete(reservedKey);
-          dest = uniquePath(base, this.reservedPaths);
-          reservedKey = keyOf(dest);
-          this.reservedPaths.add(reservedKey);
+          to = claim(path.join(destDir, name));
           try {
-            await fs.promises.link(src, dest);
+            await fs.promises.link(src, to);
             break;
           } catch (e) {
             if (e.code === "EEXIST") continue;
             if (e.code === "EXDEV" || e.code === "ENOSYS" || e.code === "EPERM" || e.code === "EACCES") {
               try {
-                await fs.promises.copyFile(src, dest, fs.constants.COPYFILE_EXCL);
+                await fs.promises.copyFile(src, to, fs.constants.COPYFILE_EXCL);
                 break;
               } catch (ce) {
                 if (ce.code === "EEXIST") continue;
@@ -964,12 +975,11 @@ class Manager extends EventEmitter {
         try {
           await unlinkWithRetry(src);
         } catch (e) {
-          removeQuietly(dest);
+          removeQuietly(to);
           throw e;
         }
-      } finally {
-        if (reservedKey) this.reservedPaths.delete(reservedKey);
-      }
+        return to;
+      });
     }
     job.filepath = dest;
     job.filename = path.basename(dest);
@@ -1635,7 +1645,7 @@ class Manager extends EventEmitter {
         if (j.pick && !j.streams.length) await this.resolvePick(j, rt);
         if (j.mode === "ytdlp") await this.runYtdlp(j, rt);
         else await this.runSegmented(j, rt);
-        if (j.mode === "segmented") await this.postProcess(j, rt);
+        if (j.mode === "segmented") await this.claimPaths((claim) => this.postProcess(j, rt, claim));
       } catch (e) {
         // Awaited here and not in the catch below, which has to read pausing and cancelling and set the status in one go.
         throw space.isFull(e) && !rt.ctrl.signal.aborted ? await this.fullError(j, e) : e;
@@ -1768,13 +1778,13 @@ class Manager extends EventEmitter {
     j.downloaded = j.streams.reduce((n, s) => n + streamBytes(s), 0);
   }
 
-  async postProcess(j, rt) {
+  async postProcess(j, rt, claim) {
     if (j.zip) {
       const mark = (f) => markFromInternet(f, j.url, j.streams[0]?.headers?.Referer);
-      j.filepath = await zip.extract(j, { dir: this.targetDir(j), signal: rt.ctrl.signal, place: { clean: safeFileName, unique: uniquePath, mark } });
+      j.filepath = await zip.extract(j, { dir: this.targetDir(j), signal: rt.ctrl.signal, place: { clean: safeFileName, unique: claim, mark } });
       return;
     }
-    const out = uniquePath(path.join(this.targetDir(j), this.targetName(j)));
+    const out = claim(path.join(this.targetDir(j), this.targetName(j)));
     if (j.kind === "file") {
       const from = j.streams[0].path;
       try {
@@ -1818,7 +1828,7 @@ class Manager extends EventEmitter {
     }
     j.postProgress = 0;
     this.changed();
-    // A stopped or failed ffmpeg leaves a broken file behind; uniquePath made sure it is ours.
+    // A stopped or failed ffmpeg leaves a broken file behind; claim made sure it is ours.
     try {
       try {
         await this.ffmpeg(args, j, rt);
@@ -1827,7 +1837,7 @@ class Manager extends EventEmitter {
         removeQuietly(out);
         if (j.kind !== "video" || rt.ctrl.signal.aborted || space.isFull(e)) throw e;
         // Some codec pairs do not fit in MP4. MKV holds anything.
-        const mkv = uniquePath(out.replace(/\.mp4$/, ".mkv"));
+        const mkv = claim(out.replace(/\.mp4$/, ".mkv"));
         try {
           await this.ffmpeg(videoArgs("mkv", mkv), j, rt);
         } catch (e2) {
@@ -1840,7 +1850,7 @@ class Manager extends EventEmitter {
         const { dir, name } = path.parse(j.filepath);
         for (const s of subs) {
           const lang = cleanName(s.lang) || "und";
-          await moveFile(s.file, uniquePath(path.join(dir, `${name}.${lang}${s.auto ? ".auto" : ""}.srt`)));
+          await moveFile(s.file, claim(path.join(dir, `${name}.${lang}${s.auto ? ".auto" : ""}.srt`)));
         }
       }
     } finally {

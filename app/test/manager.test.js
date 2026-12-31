@@ -3,7 +3,8 @@ const assert = require("node:assert/strict");
 const fs = require("fs");
 const path = require("path");
 const { once } = require("events");
-const { fileServer, randomBytes } = require("./helpers");
+const tools = require("../src/main/tools");
+const { fileServer, randomBytes, tempDir } = require("./helpers");
 const { manager, savedRows, rowsFor, filesFor, at, statuses, askedFor, settle, savedNames, until } = require("./manager-helpers");
 
 test("a file download lands in the Downloads folder and keeps cookies out of the saved list", async (t) => {
@@ -50,6 +51,103 @@ test("a second download with the same name gets a numbered file", async (t) => {
     paths.push((await finished)[0].filepath);
   }
   assert.deepEqual(paths.map((p) => path.basename(p)), ["a.txt", "a (2).txt"]);
+});
+
+// Holds every caller until n of them are waiting.
+function meet(n) {
+  let arrive;
+  const all = new Promise((resolve) => (arrive = resolve));
+  return () => (--n > 0 || arrive(), all);
+}
+
+test("two files with one name that finish together both stay on disk", async (t) => {
+  const { base } = await fileServer(t, { "/1/a.txt": { body: Buffer.from("one") }, "/2/a.txt": { body: Buffer.from("two") } });
+  const { m } = manager(t);
+  const { rename } = fs.promises;
+  const together = meet(2);
+  t.mock.method(fs.promises, "rename", async (...args) => {
+    await together();
+    return rename(...args);
+  });
+  const names = savedNames(m, 2);
+  const jobs = [await m.addFile({ url: `${base}/1/a.txt` }), await m.addFile({ url: `${base}/2/a.txt` })];
+  assert.deepEqual((await names).sort(), ["a (2).txt", "a.txt"]);
+  assert.deepEqual(jobs.map((j) => fs.readFileSync(m.get(j.id).filepath, "utf8")), ["one", "two"]);
+});
+
+// A video that saves "Clip (720p).mp4" into the folder where imports go, with a stand-in for ffmpeg.
+async function videoSetup(t, ffmpeg) {
+  const { base } = await fileServer(t, { "/v": { body: randomBytes(1000) } });
+  t.mock.method(tools, "find", () => "ffmpeg");
+  const { m, values } = manager(t);
+  m.ffmpeg = ffmpeg;
+  const dir = path.join(values.downloadDir, "Downloads");
+  const chrome = tempDir(t);
+  return {
+    m,
+    dir,
+    video: (id) => m.commit({
+      id, kind: "video", mode: "segmented", title: "Clip", url: base, folder: "720p", height: 720, status: "queued", created: 1, downloaded: 0, expected: 1000,
+      streams: [{ role: "video", ext: "mp4", url: `${base}/v`, headers: {}, size: 1000, path: "", segments: null }],
+    }, { dir }),
+    importClip: (text) => {
+      const src = path.join(chrome, "in.mp4");
+      fs.writeFileSync(src, text);
+      return m.importFile({ filepath: src, filename: "Clip (720p).mp4" });
+    },
+  };
+}
+
+test("two videos with one name that are joined at the same time each get a file of their own", async (t) => {
+  const together = meet(2);
+  const { m, dir, video } = await videoSetup(t, async (args, j) => {
+    await together();
+    fs.writeFileSync(args.at(-1), j.id);
+  });
+  const names = savedNames(m, 2);
+  video("v1");
+  video("v2");
+  assert.deepEqual((await names).sort(), ["Clip (720p) (2).mp4", "Clip (720p).mp4"]);
+  assert.deepEqual(["v1", "v2"].map((id) => fs.readFileSync(m.get(id).filepath, "utf8")), ["v1", "v2"]);
+  assert.equal(fs.readdirSync(dir).length, 2);
+});
+
+test("cancelling a video that is being joined leaves an import with the same name alone and frees the name", async (t) => {
+  let joining;
+  const started = new Promise((resolve) => (joining = resolve));
+  const { m, video, importClip } = await videoSetup(t, (args, j, rt) => new Promise((resolve, reject) => {
+    rt.ctrl.signal.addEventListener("abort", () => reject(new Error("stopped")), { once: true });
+    joining();
+  }));
+  video("v1");
+  await started;
+  const first = await importClip("first");
+  assert.equal(first.filename, "Clip (720p) (2).mp4");
+
+  const { done } = m.runtime.get("v1");
+  m.cancel("v1");
+  await done;
+  assert.equal(m.get("v1").status, "cancelled");
+  assert.equal(fs.readFileSync(first.filepath, "utf8"), "first");
+  assert.equal((await importClip("second")).filename, "Clip (720p).mp4");
+});
+
+test("a video that could not be joined frees its names, so a retry saves it under the plain one", async (t) => {
+  let broken = true;
+  const { m, dir, video } = await videoSetup(t, async (args) => {
+    fs.writeFileSync(args.at(-1), "joined");
+    if (broken) throw new Error("bad codec");
+  });
+  const failed = once(m, "failed");
+  video("v1");
+  await failed;
+  await m.runtime.get("v1")?.done;
+  assert.deepEqual(fs.readdirSync(dir), []);
+
+  broken = false;
+  const names = savedNames(m, 1);
+  m.resume("v1");
+  assert.deepEqual(await names, ["Clip (720p).mp4"]);
 });
 
 test("draftFile refuses other schemes and links that open a web page", async (t) => {
