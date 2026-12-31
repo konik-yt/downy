@@ -143,6 +143,16 @@ test("auto-start drops ELECTRON_RUN_AS_NODE however it is spelled", async () => 
   assert.deepEqual(Object.keys(childEnv).filter((k) => /^electron_run_as_node$/i.test(k)), []);
 });
 
+test("--dir refuses every spelling of a network path", () => {
+  const add = (dir, cwd) => () => parseArgs(["add", "https://example.com/a.bin", "--dir", dir], { cwd });
+  for (const dir of ["\\\\server\\share", "//server/share", "\\/server/share", "/\\server/share", "\\/?/C:/temp"]) {
+    assert.throws(add(dir), { code: "INVALID_OPTION" }, dir);
+  }
+  if (process.platform === "win32") {
+    assert.throws(add("sub", "\\\\server\\share"), { code: "INVALID_OPTION" });
+  }
+});
+
 test("parseRate and parseArgs validate rates, options, and commands", () => {
   assert.equal(parseRate("0"), 0);
   assert.equal(parseRate("1024"), 1024);

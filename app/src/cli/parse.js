@@ -159,10 +159,12 @@ function validateDir(raw, cwd) {
   if (typeof raw !== "string" || !raw.trim()) {
     throw invalidOption("Invalid --dir value. Expected a non-empty directory path.");
   }
-  if (raw.startsWith("\\\\") || raw.startsWith("//")) {
+  // A relative path in a network folder resolves to a network path too.
+  const dir = path.resolve(cwd, raw);
+  if (/^[\\/]{2}/.test(raw) || /^[\\/]{2}/.test(dir)) {
     throw invalidOption(`Invalid --dir value "${raw}". UNC and extended paths are not allowed.`);
   }
-  return path.resolve(cwd, raw);
+  return dir;
 }
 
 function validateName(raw) {
