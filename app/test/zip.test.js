@@ -67,6 +67,21 @@ test("directoryOf refuses files that are not a plain single ZIP", async () => {
   await assert.rejects(dirOf(cut), /damaged/);
 });
 
+test("directoryOf finds the end record behind a comment that looks like one, and before stray bytes", async () => {
+  const fake = Buffer.concat([Buffer.from("PK\x05\x06"), Buffer.alloc(24)]).toString("latin1");
+  const { body } = makeZip([{ name: "a.txt", data: "a" }], { comment: fake });
+  assert.equal((await dirOf(body)).entries[0].name, "a.txt");
+  const { body: plain } = makeZip([{ name: "a.txt", data: "a" }]);
+  assert.equal((await dirOf(Buffer.concat([plain, Buffer.alloc(10)]))).entries[0].name, "a.txt");
+});
+
+test("directoryOf reads a ZIP64 archive that leaves its disk numbers to the ZIP64 record", async () => {
+  const body = Buffer.from(makeZip([{ name: "a.txt", data: "a" }], { zip64: true }).body);
+  body.writeUInt16LE(0xffff, body.length - 22 + 4);
+  body.writeUInt16LE(0xffff, body.length - 22 + 6);
+  assert.equal((await dirOf(body)).entries[0].name, "a.txt");
+});
+
 test("planRuns joins spans with small gaps and keeps big gaps out", () => {
   const MB = 1024 * 1024;
   const dir = {

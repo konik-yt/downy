@@ -66,16 +66,21 @@ function decodeName(bytes, utf8) {
 
 // ------------------------------------------------------------ directory
 
-// The end of central directory record sits in the last 22 bytes plus a comment of up to 64 KB.
+// The end of central directory record sits in the last 22 bytes plus a comment of up to 64 KB. The
+// comment can hold the signature too, so the record whose comment ends with the file wins. Without
+// one, the last record that fits does, since some archives have stray bytes after them.
 function findEnd(tail) {
   let at = tail.length - END_SIZE;
+  let fits = -1;
   while (at >= 0) {
     at = tail.lastIndexOf(END_SIG, at);
-    if (at < 0) return -1;
-    if (at + END_SIZE + tail.readUInt16LE(at + 20) <= tail.length) return at;
+    if (at < 0) break;
+    const end = at + END_SIZE + tail.readUInt16LE(at + 20);
+    if (end === tail.length) return at;
+    if (end < tail.length && fits < 0) fits = at;
     at--;
   }
-  return -1;
+  return fits;
 }
 
 // The ZIP64 extra field holds the real sizes and offset for each value the record set to all ones.
@@ -115,8 +120,7 @@ function parseCentral(cd, count, cdOffset) {
     const commentLen = cd.readUInt16LE(p + 32);
     const next = p + 46 + nameLen + extraLen + commentLen;
     if (next > cd.length) throw damaged();
-    const disk = cd.readUInt16LE(p + 34);
-    if (disk !== 0 && disk !== 0xffff) throw new Error("ZIP archives split over several files are not supported");
+    if (onOtherDisk(cd.readUInt16LE(p + 34))) throw new Error("ZIP archives split over several files are not supported");
     const name = decodeName(cd.subarray(p + 46, p + 46 + nameLen), flags & FLAG_UTF8);
     const lastCh = name.length ? name.charCodeAt(name.length - 1) : 0;
     const entry = {
@@ -139,6 +143,9 @@ function parseCentral(cd, count, cdOffset) {
   return entries;
 }
 
+// All ones means that a ZIP64 record holds the real number.
+const onOtherDisk = (disk) => disk !== 0 && disk !== 0xffff;
+
 // read(start, length) returns those bytes of the archive. Returns the Directory:
 // { entries, cdOffset, cdSize }.
 async function directoryOf(read, size) {
@@ -149,7 +156,7 @@ async function directoryOf(read, size) {
 
   const at = findEnd(tail);
   if (at < 0) throw new Error("This is not a ZIP archive");
-  if (tail.readUInt16LE(at + 4) !== 0 || tail.readUInt16LE(at + 6) !== 0) throw new Error("ZIP archives split over several files are not supported");
+  if (onOtherDisk(tail.readUInt16LE(at + 4)) || onOtherDisk(tail.readUInt16LE(at + 6))) throw new Error("ZIP archives split over several files are not supported");
   let count = tail.readUInt16LE(at + 10);
   let cdSize = tail.readUInt32LE(at + 12);
   let cdOffset = tail.readUInt32LE(at + 16);
