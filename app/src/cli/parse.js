@@ -76,18 +76,14 @@ function parseRate(raw) {
   return bytes;
 }
 
-function parseConnections(raw) {
+function parseIntRange(raw, flagName, min, max) {
   const text = String(raw ?? "").trim();
   if (!INT_RE.test(text)) {
-    throw invalidOption(
-      `Invalid --connections value "${raw}". Expected an integer between ${MIN_CONNECTIONS} and ${MAX_CONNECTIONS}.`
-    );
+    throw invalidOption(`Invalid ${flagName} value "${raw}". Expected an integer between ${min} and ${max}.`);
   }
   const n = Number(text);
-  if (!Number.isInteger(n) || n < MIN_CONNECTIONS || n > MAX_CONNECTIONS) {
-    throw invalidOption(
-      `Invalid --connections value "${raw}". Must be between ${MIN_CONNECTIONS} and ${MAX_CONNECTIONS} inclusive.`
-    );
+  if (n < min || n > max) {
+    throw invalidOption(`Invalid ${flagName} value "${raw}". Must be between ${min} and ${max} inclusive.`);
   }
   return n;
 }
@@ -107,52 +103,17 @@ function parsePositiveSeconds(raw, flagName = "--timeout") {
 
 function validateUrl(raw) {
   const text = typeof raw === "string" ? raw.trim() : "";
-  if (!text) {
-    throw new CliError(`Invalid URL (must be http:// or https://): ${raw}`, {
-      code: "BAD_URL",
-      exitCode: EXIT.BAD_URL,
-    });
-  }
-  let parsed;
+  let protocol = "";
   try {
-    parsed = new URL(text);
-  } catch {
-    throw new CliError(`Invalid URL (must be http:// or https://): ${raw}`, {
-      code: "BAD_URL",
-      exitCode: EXIT.BAD_URL,
-    });
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    protocol = new URL(text).protocol;
+  } catch {}
+  if (protocol !== "http:" && protocol !== "https:") {
     throw new CliError(`Invalid URL (must be http:// or https://): ${raw}`, {
       code: "BAD_URL",
       exitCode: EXIT.BAD_URL,
     });
   }
   return text;
-}
-
-function parsePort(raw) {
-  const text = String(raw ?? "").trim();
-  if (!INT_RE.test(text)) {
-    throw invalidOption(`Invalid --port value "${raw}". Expected an integer between ${MIN_PORT} and ${MAX_PORT}.`);
-  }
-  const n = Number(text);
-  if (!Number.isInteger(n) || n < MIN_PORT || n > MAX_PORT) {
-    throw invalidOption(`Invalid --port value "${raw}". Must be between ${MIN_PORT} and ${MAX_PORT} inclusive.`);
-  }
-  return n;
-}
-
-function parseListLimit(raw) {
-  const text = String(raw ?? "").trim();
-  if (!INT_RE.test(text)) {
-    throw invalidOption(`Invalid --limit value "${raw}". Expected an integer between ${MIN_LIST_LIMIT} and ${MAX_LIST_LIMIT}.`);
-  }
-  const n = Number(text);
-  if (!Number.isInteger(n) || n < MIN_LIST_LIMIT || n > MAX_LIST_LIMIT) {
-    throw invalidOption(`Invalid --limit value "${raw}". Must be between ${MIN_LIST_LIMIT} and ${MAX_LIST_LIMIT} inclusive.`);
-  }
-  return n;
 }
 
 function validateDir(raw, cwd) {
@@ -176,7 +137,7 @@ function validateName(raw) {
   }
   // eslint-disable-next-line no-control-regex
   const cleaned = raw.replace(/[<>:"/\\|?*\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim().replace(/[. ]+$/, "");
-  if (!cleaned || raw === "." || raw === "..") {
+  if (!cleaned) {
     throw invalidOption(`Invalid --name value "${raw}".`);
   }
   return raw;
@@ -184,11 +145,6 @@ function validateName(raw) {
 
 function validateStatus(raw) {
   const text = typeof raw === "string" ? raw.trim() : "";
-  if(!text){
-    throw invalidOption(
-      `Invalid --status value "${raw}". Expected one or more of: ${[...VALID_STATUSES].join(", ")}.`
-    );
-  }
   const statuses = [];
   for (const part of text.split(",")){
     const state = part.trim().toLowerCase();
@@ -239,7 +195,7 @@ function splitFlag(token) {
 const GLOBAL_OPTIONS = [
   { names: ["--json"], key: "json", value: true },
   { names: ["--no-json"], key: "json", value: false },
-  { names: ["--port"], key: "port", parse: parsePort },
+  { names: ["--port"], key: "port", parse: (raw) => parseIntRange(raw, "--port", MIN_PORT, MAX_PORT) },
   { names: ["--no-start"], key: "noStart", value: true },
   { names: ["--help", "-h"], key: "help", value: true },
   { names: ["--version", "-v"], key: "version", value: true },
@@ -258,7 +214,7 @@ const COMMANDS = new Map([
     options: [
       { names: ["--dir", "-d"], key: "dir", parse: validateDir },
       { names: ["--name", "-n"], key: "name", parse: validateName },
-      { names: ["--connections", "-c"], key: "connections", parse: parseConnections },
+      { names: ["--connections", "-c"], key: "connections", parse: (raw) => parseIntRange(raw, "--connections", MIN_CONNECTIONS, MAX_CONNECTIONS) },
       { names: ["--limit", "-l"], key: "limit", parse: parseRate },
       { names: ["--wait", "-w"], key: "wait", value: true },
       TIMEOUT_OPTION,
@@ -267,7 +223,7 @@ const COMMANDS = new Map([
   ["list", {
     options: [
       { names: ["--status", "-s"], key: "status", parse: validateStatus },
-      { names: ["--limit", "-l"], key: "limit", parse: parseListLimit },
+      { names: ["--limit", "-l"], key: "limit", parse: (raw) => parseIntRange(raw, "--limit", MIN_LIST_LIMIT, MAX_LIST_LIMIT) },
     ],
   }],
   ["status", { options: [] }],
@@ -302,43 +258,15 @@ function parseArgs(argv = [], { cwd = process.cwd() } = {}) {
   const rawOptions = {};
   let afterDoubleDash = false;
 
-  const consumeValue = (flag, hasInlineValue, inlineValue, indexRef) => {
-    if (hasInlineValue) return inlineValue;
-    if (indexRef.i + 1 >= args.length) {
-      throw usageError(`Missing value for ${flag}.`);
-    }
-    indexRef.i += 1;
-    return args[indexRef.i];
-  };
+  for (let i = 0; i < args.length; i += 1) {
+    const token = args[i];
 
-  const rejectInlineValue = (flag, hasInlineValue) => {
-    if (hasInlineValue) {
-      throw usageError(`Option ${flag} does not accept a value.`);
-    }
-  };
-
-  const indexRef = { i: 0 };
-  for (; indexRef.i < args.length; indexRef.i += 1) {
-    const token = args[indexRef.i];
-
-    if (afterDoubleDash) {
-      if (command === null) {
-        command = token;
-        if (!COMMANDS.has(command)) {
-          throw usageError(`Unknown command: ${command}`);
-        }
-      } else {
-        positionals.push(token);
-      }
-      continue;
-    }
-
-    if (token === "--") {
+    if (!afterDoubleDash && token === "--") {
       afterDoubleDash = true;
       continue;
     }
 
-    if (token.startsWith("-") && token !== "-") {
+    if (!afterDoubleDash && token.startsWith("-") && token !== "-") {
       const { name, hasInlineValue, inlineValue } = splitFlag(token);
 
       const globalOption = findOption(GLOBAL_OPTIONS, name);
@@ -349,9 +277,13 @@ function parseArgs(argv = [], { cwd = process.cwd() } = {}) {
       if (option) {
         let value = option.value;
         if (option.parse) {
-          value = option.parse(consumeValue(name, hasInlineValue, inlineValue, indexRef), cwd);
-        } else {
-          rejectInlineValue(name, hasInlineValue);
+          if (!hasInlineValue) {
+            i += 1;
+            if (i >= args.length) throw usageError(`Missing value for ${name}.`);
+          }
+          value = option.parse(hasInlineValue ? inlineValue : args[i], cwd);
+        } else if (hasInlineValue) {
+          throw usageError(`Option ${name} does not accept a value.`);
         }
         const target = !globalOption ? rawOptions : option.key in info ? info : global;
         target[option.key] = value;
@@ -375,30 +307,18 @@ function parseArgs(argv = [], { cwd = process.cwd() } = {}) {
     return { help: false, version: true, command: null, global, options: {} };
   }
 
-  if (info.help) {
-    const target = command === "help" ? (positionals[0] || null) : command;
-    if (command === "help" && positionals.length > 1) {
-      throw usageError(`Unexpected argument: ${positionals[1]}`);
-    }
-    if (target !== null && !COMMANDS.has(target)) {
-      throw usageError(`Unknown command: ${target}`);
+  if (info.help || command === null || command === "help") {
+    let target = command;
+    if (command === "help") {
+      if (positionals.length > 1) {
+        throw usageError(`Unexpected argument: ${positionals[1]}`);
+      }
+      target = positionals[0] || null;
+      if (target !== null && !COMMANDS.has(target)) {
+        throw usageError(`Unknown command: ${target}`);
+      }
     }
     return { help: true, version: false, command: target, global, options: {} };
-  }
-
-  if (command === null) {
-    return { help: true, version: false, command: null, global, options: {} };
-  }
-
-  if (command === "help") {
-    if (positionals.length > 1) {
-      throw usageError(`Unexpected argument: ${positionals[1]}`);
-    }
-    const subcmd = positionals[0] || null;
-    if (subcmd !== null && !COMMANDS.has(subcmd)) {
-      throw usageError(`Unknown command: ${subcmd}`);
-    }
-    return { help: true, version: false, command: subcmd, global, options: {} };
   }
 
   if (command === "add") {
@@ -540,16 +460,11 @@ function parseArgs(argv = [], { cwd = process.cwd() } = {}) {
       },
     };
   }
-
-  throw usageError(`Unknown command: ${command}`);
 }
 
 module.exports = {
   parseArgs,
   parseRate,
-  parseConnections,
-  parsePositiveSeconds,
-  validateUrl,
   findOption,
   COMMANDS,
   GLOBAL_OPTIONS,
