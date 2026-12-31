@@ -1,33 +1,8 @@
-// Property tests for the download manager's saved list and queue. Each property states a rule that an earlier fix made true.
+// Property test for a manager that has shut down. In a file of its own because its waits add up to 3 s.
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("fs");
-const os = require("os");
-const path = require("path");
 const fc = require("fast-check");
-const { Manager } = require("../src/main/manager");
-
-// A Manager on a fresh folder with downloads.json holding `saved` (a string is written as is).
-async function withManager(saved, fn, settings = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "downy-props-"));
-  const dataDir = path.join(root, "data");
-  fs.mkdirSync(dataDir);
-  if (saved !== undefined) fs.writeFileSync(path.join(dataDir, "downloads.json"), typeof saved === "string" ? saved : JSON.stringify(saved));
-  const values = { downloadDir: path.join(root, "Downy"), connections: 4, maxActive: 3, organize: true, ...settings };
-  const m = new Manager({ dataDir, cache: {}, settings: { get: () => values } });
-  try {
-    return await fn(m, dataDir);
-  } finally {
-    await m.shutdown();
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-}
-
-const row = (id, extra = {}) => ({
-  id, title: `${id}.bin`, filename: `${id}.bin`, kind: "file", source: "web", ext: "bin", status: "queued", mode: "segmented",
-  streams: [{ role: "file", url: `https://example.com/${id}.bin`, headers: {}, size: 0, path: "", segments: null }],
-  downloaded: 0, expected: 0, created: 1000, ...extra,
-});
+const { withManager, row } = require("./manager-helpers");
 
 // a62d7ac: an update after shutdown reached the destroyed tray, and Downy never quit.
 test("no update leaves the manager after shutdown, whatever is asked of it", async () => {
@@ -47,6 +22,6 @@ test("no update leaves the manager after shutdown, whatever is asked of it", asy
       for (const [name, a, b] of ops) m[name](a, b);
       await new Promise((resolve) => setTimeout(resolve, 200));
       assert.equal(updates.length, 0);
-    }, { maxActive: 0 });
+    });
   }), { numRuns: 15 });
 });
