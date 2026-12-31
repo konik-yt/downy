@@ -2229,7 +2229,16 @@ function flash(id) {
 
 const LIMITS = { connections: [1, 32], maxActive: [1, 10] };
 const RATE_UNITS = { KB: 1024, MB: 1048576 };
+// The switches in Settings, each named after its setting.
+const SWITCHES = ["organize", "subtitleFiles", "allNetworks", "limitOn", "confirm", "warnDuplicates", "showOnStart", "closeToTray", "openAtLogin", "notify"];
 const formatRateValue = (bytes, unit) => (bytes / RATE_UNITS[unit]).toFixed(2).replace(/\.?0+$/, "");
+
+// The rate typed into a form's speed fields, or null when it is not a number above 0.
+function readRate(form) {
+  const unit = form.elements.limitUnit.value;
+  const value = Number(form.elements.speedLimit.value);
+  return value > 0 && Number.isFinite(value) ? { bytes: Math.round(value * RATE_UNITS[unit]), unit } : null;
+}
 
 let limitTargetId = null;
 
@@ -2312,7 +2321,7 @@ function renderSettings() {
   $("setDir").title = s.downloadDir;
   $("welcomeDir").textContent = s.downloadDir;
   $("openFolder").title = `Open the download folder, ${s.downloadDir}`;
-  for (const name of ["organize", "subtitleFiles", "allNetworks", "limitOn", "confirm", "warnDuplicates", "showOnStart", "closeToTray", "openAtLogin", "notify"]) f.elements[name].checked = !!s[name];
+  for (const name of SWITCHES) f.elements[name].checked = !!s[name];
   const unit = s.limitUnit === "KB" ? "KB" : "MB";
   const speedIn = f.elements.speedLimit;
   const unitSel = f.elements.limitUnit;
@@ -2760,16 +2769,14 @@ function wire() {
     e.preventDefault();
     if (!limitTargetId) return;
     const speedIn = limitForm.elements.speedLimit;
-    const unitSel = limitForm.elements.limitUnit;
-    const value = Number(speedIn.value.trim());
-    const unit = unitSel.value === "KB" ? "KB" : "MB";
-    if (!speedIn.value.trim() || !Number.isFinite(value) || value <= 0) {
+    const rate = readRate(limitForm);
+    if (!rate) {
       speedIn.focus();
       speedIn.select();
       return;
     }
     try {
-      await call(downy.setLimit, limitTargetId, Math.round(value * RATE_UNITS[unit]));
+      await call(downy.setLimit, limitTargetId, rate.bytes);
       limitDialog.close();
     } catch {}
   });
@@ -2842,21 +2849,15 @@ function wire() {
       }
     });
   }
-  for (const name of ["organize", "subtitleFiles", "allNetworks", "limitOn", "confirm", "warnDuplicates", "showOnStart", "closeToTray", "openAtLogin", "notify"]) {
+  for (const name of SWITCHES) {
     form.elements[name].addEventListener("change", (e) => saveSetting({ [name]: e.target.checked }));
   }
   const saveRate = () => {
-    const speedIn = form.elements.speedLimit;
-    const unitSel = form.elements.limitUnit;
-    const value = Number(speedIn.value.trim());
-    const limitUnit = unitSel.value === "KB" ? "KB" : "MB";
-    if (!speedIn.value.trim() || !Number.isFinite(value) || value <= 0) {
-      const savedUnit = state.settings.limitUnit === "KB" ? "KB" : "MB";
-      speedIn.value = formatRateValue(state.settings.speedLimit, savedUnit);
-      unitSel.value = savedUnit;
-      return;
-    }
-    saveSetting({ speedLimit: Math.round(value * RATE_UNITS[limitUnit]), limitUnit });
+    const rate = readRate(form);
+    if (rate) return saveSetting({ speedLimit: rate.bytes, limitUnit: rate.unit });
+    const savedUnit = state.settings.limitUnit === "KB" ? "KB" : "MB";
+    form.elements.speedLimit.value = formatRateValue(state.settings.speedLimit, savedUnit);
+    form.elements.limitUnit.value = savedUnit;
   };
   form.elements.speedLimit.addEventListener("change", saveRate);
   form.elements.limitUnit.addEventListener("change", saveRate);
