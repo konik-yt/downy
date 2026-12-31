@@ -477,3 +477,9 @@ test("commitBatch adds drafts as one batch in the given order and starts only it
   assert.doesNotMatch(fs.readFileSync(path.join(dataDir, "downloads.json"), "utf8"), /sid=1/);
   assert.throws(() => m.commitBatch([]), /nothing to download/);
 });
+
+test("adding an empty list of links says there is nothing to download", async (t) => {
+  const { m } = manager(t);
+  await assert.rejects(m.addLinks([]), /nothing to download/);
+  await assert.rejects(m.addPasted([]), /nothing to download/);
+});

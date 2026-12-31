@@ -1009,8 +1009,8 @@ class Manager extends EventEmitter {
     const checked = await eachLimited(links, 6, (l) => this.draftFile({ url: l.url, referrer, userAgent, cookies: cookieFor(l.url) }));
     const drafts = checked.filter((r) => r.ok).map((r) => r.value);
     const failed = checked.flatMap((r, i) => (r.ok ? [] : [{ name: links[i].name || links[i].url, error: r.error }]));
-    if (!drafts.length) {
-      throw new Error(failed.length === 1 ? failed[0].error : `None of the ${failed.length} links could be downloaded. The first one says: ${failed[0]?.error}`);
+    if (!drafts.length && failed.length) {
+      throw new Error(failed.length === 1 ? failed[0].error : `None of the ${failed.length} links could be downloaded. The first one says: ${failed[0].error}`);
     }
     const { batch } = this.commitBatch(drafts, { schedule }, "all");
     return { batch, added: drafts.length, failed };
@@ -1037,8 +1037,8 @@ class Manager extends EventEmitter {
       if (r.ok) drafts.push(r.value);
       else failed.push({ name: l.name || l.url, error: r.error });
     }
-    if (!drafts.length) {
-      throw new Error(failed.length === 1 ? failed[0].error : `None of the ${failed.length} links could be downloaded. The first one says: ${failed[0]?.error}`);
+    if (!drafts.length && failed.length) {
+      throw new Error(failed.length === 1 ? failed[0].error : `None of the ${failed.length} links could be downloaded. The first one says: ${failed[0].error}`);
     }
     const { batch } = this.commitBatch(drafts, { schedule }, "all");
     return { batch, added: drafts.length, failed };
