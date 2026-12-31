@@ -71,6 +71,8 @@ function maybeReload() {
     const { reloadedFor } = await chrome.storage.local.get("reloadedFor");
     if (reloadedFor === bundled) return;
     await chrome.storage.local.set({ reloadedFor: bundled });
+    // Work that began during these storage calls comes first. track() tries again after it.
+    if (busy) return chrome.storage.local.remove("reloadedFor");
     chrome.runtime.reload();
   }, 1000);
 }
