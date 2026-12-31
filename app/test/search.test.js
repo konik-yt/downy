@@ -29,5 +29,7 @@ test("findTerms finds all case-insensitive occurrences and merges overlapping or
   assert.deepEqual(findTerms("abcd", ["ab", "cd"]), [[0, 4]]);
   assert.deepEqual(findTerms("aaaa", ["aa"]), [[0, 4]]);
   assert.deepEqual(findTerms("hello world", ["xyz"]), []);
-  assert.deepEqual(findTerms("\u0130stanbul", ["stan"]), []);
+  // Lowercase \u0130 is two characters, which moves every later position, except in Turkish and Azerbaijani.
+  const moves = "\u0130".toLocaleLowerCase().length > 1;
+  assert.deepEqual(findTerms("\u0130stanbul", ["stan"]), moves ? [] : [[1, 5]]);
 });

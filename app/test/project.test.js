@@ -40,7 +40,8 @@ test("the extension talks to the port the app listens on", () => {
 });
 
 test("pages load only local scripts and styles that exist", () => {
-  const pages = [[RENDERER, "index.html"], [RENDERER, "prompt.html"], [EXTENSION, "popup.html"]];
+  const pages = [RENDERER, EXTENSION].flatMap((dir) => fs.readdirSync(dir).filter((f) => f.endsWith(".html")).map((f) => [dir, f]));
+  assert.ok(pages.length >= 4, "index, prompt, countdown and popup");
   for (const [dir, name] of pages) {
     const html = read(dir, name);
     // The Content-Security-Policy allows no inline script.

@@ -1,5 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const os = require("os");
+const dgram = require("dgram");
 const { listRoutes, detectRoutes } = require("../src/main/routes");
 
 test("listRoutes filters internal, IPv6, and link-local addresses and puts primary first", () => {
@@ -34,7 +36,13 @@ test("listRoutes filters internal, IPv6, and link-local addresses and puts prima
   ]);
 });
 
-test("detectRoutes returns a list", async () => {
-  const routes = await detectRoutes();
-  assert.ok(Array.isArray(routes));
+test("detectRoutes marks the network that leads to the internet, and none when there is none", async (t) => {
+  const net = (address) => [{ address, family: "IPv4", internal: false }];
+  t.mock.method(os, "networkInterfaces", () => ({ Ethernet: net("192.168.1.50"), "Wi-Fi": net("10.0.0.25") }));
+  let offline = null;
+  const socket = { once: () => {}, close: () => {}, connect: (port, host, done) => done(offline), address: () => ({ address: "10.0.0.25" }) };
+  t.mock.method(dgram, "createSocket", () => socket);
+  assert.deepEqual((await detectRoutes()).map((r) => [r.name, r.primary]), [["Wi-Fi", true], ["Ethernet", false]]);
+  offline = new Error("ENETUNREACH");
+  assert.deepEqual((await detectRoutes()).map((r) => [r.name, r.primary]), [["Ethernet", false], ["Wi-Fi", false]]);
 });

@@ -1,15 +1,9 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("fs");
-const os = require("os");
 const path = require("path");
 const { Settings } = require("../src/main/settings");
-
-function tempDir(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "downy-settings-"));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
+const { tempDir } = require("./helpers");
 
 test("a first start uses the defaults and still needs the welcome screen", (t) => {
   const s = new Settings(tempDir(t));
@@ -73,13 +67,15 @@ test("set ignores a theme Downy doesn't have and keeps the current one", (t) => 
 test("set clamps numbers, coerces booleans and drops unknown keys", (t) => {
   const dir = tempDir(t);
   const s = new Settings(dir);
-  const next = s.set({ connections: 100, maxActive: "0", notify: 0, closeToTray: "yes", evil: "x", __proto__: { polluted: true } });
+  // Parsed, because an object literal would set the prototype instead of a key named __proto__.
+  const odd = JSON.parse('{ "evil": "x", "toString": "x", "__proto__": { "polluted": true } }');
+  const next = s.set({ connections: 100, maxActive: "0", notify: 0, closeToTray: "yes", ...odd });
   assert.equal(next.connections, 32);
   assert.equal(next.maxActive, 1);
   assert.equal(next.notify, false);
   assert.equal(next.closeToTray, true);
-  assert.equal("evil" in next, false);
-  assert.equal({}.polluted, undefined);
+  for (const k of ["evil", "toString", "__proto__"]) assert.equal(Object.hasOwn(next, k), false, k);
+  assert.equal(next.polluted, undefined);
   assert.equal(s.set({ connections: 4.6 }).connections, 5);
   assert.equal(s.set({ connections: "lots" }).connections, 5);
 });
