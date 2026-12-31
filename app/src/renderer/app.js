@@ -229,25 +229,17 @@ function folderKeys(done, counted = done) {
 
 // ------------------------------------------------------------------ search
 
-const searchCache = new Map();
+// By row object. A changed download arrives as a new object, and the old one is dropped with its fields.
+const searchCache = new WeakMap();
 
 function fieldsOf(d) {
-  let entry = searchCache.get(d.id);
-  if (entry && entry.ref === d) return entry.fields;
-  const dir = folderOf(d);
-  const key = `${d.title}\n${d.filename}\n${d.url}\n${dir}`;
-  if (!entry || entry.key !== key) {
-    entry = {
-      ref: d,
-      key,
-      fields: [d.title, d.filename, siteOf(d.url), savedIn(d), folderLabel(dir)]
-        .map((s) => (s || "").toLocaleLowerCase()),
-    };
-    searchCache.set(d.id, entry);
-  } else {
-    entry.ref = d;
+  let fields = searchCache.get(d);
+  if (!fields) {
+    fields = [d.title, d.filename, siteOf(d.url), savedIn(d), folderLabel(folderOf(d))]
+      .map((s) => (s || "").toLocaleLowerCase());
+    searchCache.set(d, fields);
   }
-  return entry.fields;
+  return fields;
 }
 
 const searching = () => state.tab !== "downloads" && state.terms.length > 0;
