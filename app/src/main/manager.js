@@ -280,7 +280,6 @@ class Manager extends EventEmitter {
     this._byFile = new Map();
     this._byVideo = new Map();
     this._jobMeta = new Map();
-    this._dirReady = false;
     // id -> the browser's Cookie header for a file download. Never saved, so after a
     // restart the download goes on without it.
     this.cookies = new Map();
@@ -416,22 +415,11 @@ class Manager extends EventEmitter {
     const data = `[${parts.join(",")}]`;
     const tmp = this.file + ".tmp";
     try {
-      if (!this._dirReady) {
-        fs.mkdirSync(this.dataDir, { recursive: true });
-        this._dirReady = true;
-      }
+      fs.mkdirSync(this.dataDir, { recursive: true });
       fs.writeFileSync(tmp, data);
       fs.renameSync(tmp, this.file);
     } catch (e) {
-      this._dirReady = false;
-      try {
-        fs.mkdirSync(this.dataDir, { recursive: true });
-        this._dirReady = true;
-        fs.writeFileSync(tmp, data);
-        fs.renameSync(tmp, this.file);
-      } catch (e2) {
-        console.error("Could not save downloads", e2);
-      }
+      console.error("Could not save downloads", e);
     }
   }
 
