@@ -280,7 +280,12 @@ class Prompts {
       const formats = choice.formats && typeof choice.formats === "object" ? choice.formats : {};
       const jobs = new Map();
       for (const e of entries) {
-        jobs.set(e, e.kind === "video" ? await this.manager.draftVideo(e.url, String(formats[e.id] || e.view.optionId)) : e.draft);
+        if (!wanted(e)) continue;
+        try {
+          jobs.set(e, e.kind === "video" ? await this.manager.draftVideo(e.url, String(formats[e.id] || e.view.optionId)) : e.draft);
+        } catch (err) {
+          if (wanted(e)) throw err;
+        }
       }
       const kept = entries.filter(wanted);
       if (!kept.length) throw new Error("These downloads were cancelled.");

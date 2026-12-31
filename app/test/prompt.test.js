@@ -39,12 +39,19 @@ function setup(t, items) {
   let finishVideo;
   const reading = new Promise((r) => (finishVideo = r));
   const committed = [];
+  const drafted = [];
   const add = (job) => {
     committed.push(job.url);
     return { id: `d-${job.url}` };
   };
   const manager = {
-    draftVideo: (url) => reading.then(() => ({ url, kind: "video" })),
+    draftVideo: (url) => {
+      drafted.push(url);
+      return reading.then(() => {
+        if (url === "broken") throw new Error("This video is private");
+        return { url, kind: "video" };
+      });
+    },
     add: (url) => reading.then(() => add({ url })),
     commit: add,
     commitBatch: (jobs) => ({ downloads: jobs.map(add) }),
@@ -61,7 +68,7 @@ function setup(t, items) {
   prompts.window(box);
   const sender = box.win.webContents;
   const call = (name, ...args) => ipc[name]({ sender, senderFrame: sender.mainFrame }, ...args);
-  return { prompts, committed, finishVideo, call };
+  return { prompts, committed, drafted, finishVideo, call };
 }
 
 for (const items of [[{ url: "v", kind: "video" }], [{ url: "v", kind: "video" }, { url: "f", kind: "file" }]]) {
@@ -85,6 +92,17 @@ test("a row left out while a video is read is not downloaded, and the others are
   assert.deepEqual(committed, ["v", "g"]);
   assert.deepEqual(prompts.status("f"), { state: "cancelled", downloadId: null });
   assert.deepEqual(prompts.status("g"), { state: "started", downloadId: "d-g" });
+});
+
+test("a video left out while another is read is not read, and one that fails after it was left out stops nothing", async (t) => {
+  const { committed, drafted, finishVideo, call } = setup(t, ["broken", "v", "late"].map((url) => ({ url, kind: "video" })));
+  const answer = call("prompt:submit", {});
+  await call("prompt:remove", "broken");
+  await call("prompt:remove", "late");
+  finishVideo();
+  assert.equal((await answer).ok, true);
+  assert.deepEqual(drafted, ["broken", "v"]);
+  assert.deepEqual(committed, ["v"]);
 });
 
 test("Download starts the video", async (t) => {
