@@ -296,6 +296,29 @@ test("cancelCountdown stops the pending power action", (t) => {
   assert.equal(power.calls.shutdown, 0);
 });
 
+test("cancelling from the change that ends the countdown does not stop the action", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const dir = tempDir(t);
+  let now = localMs(2026, 11, 30, 1, 0);
+  const manager = fakeManager([{ id: "j1", status: "scheduled", onSchedule: true }]);
+  const power = fakePower();
+  const s = new Scheduler({ dataDir: dir, manager, power, now: () => now, every: 1e9 });
+  t.after(() => s.close());
+
+  s.set({ start: "02:00", after: "sleep" });
+  now = localMs(2026, 11, 30, 2, 0);
+  s.tick();
+  finishJob(manager, "j1", "done");
+  s.tick();
+
+  // main.js closes the countdown window here, and a closed window cancels.
+  s.on("change", (view) => {
+    if (!view.countdown) s.cancelCountdown();
+  });
+  t.mock.timers.tick(60_000);
+  assert.equal(power.calls.sleep, 1);
+});
+
 test("finish when no released job is done runs no action", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const dir = tempDir(t);

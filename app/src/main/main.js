@@ -150,8 +150,11 @@ if (!app.requestSingleInstanceLock()) {
       countdownWin?.show();
       countdownWin?.focus();
     });
+    // Closing the window any other way than Cancel, such as Alt+F4, cancels too. When Downy closes
+    // it, the countdown is already over and this does nothing.
     countdownWin.on("closed", () => {
       countdownWin = null;
+      scheduler.cancelCountdown();
     });
   }
 
