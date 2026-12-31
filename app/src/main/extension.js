@@ -10,6 +10,7 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const { spawn } = require("child_process");
+const { once } = require("events");
 const { app } = require("electron");
 
 function bundledDir() {
@@ -89,15 +90,21 @@ class ExtensionCopy {
 }
 
 // Chrome ignores chrome:// addresses passed on its command line, so Downy only
-// opens Chrome and the user pastes the address. Returns false when Chrome is missing.
-function openChrome() {
+// opens Chrome and the user pastes the address. Returns false when Chrome is missing or can't start.
+async function openChrome() {
   const roots = [process.env.PROGRAMFILES, process.env["PROGRAMFILES(X86)"], process.env.LOCALAPPDATA];
   for (const root of roots) {
     if (!root) continue;
     const exe = path.join(root, "Google", "Chrome", "Application", "chrome.exe");
     if (!fs.existsSync(exe)) continue;
-    spawn(exe, [], { detached: true, stdio: "ignore" }).unref();
-    return true;
+    try {
+      const proc = spawn(exe, [], { detached: true, stdio: "ignore" });
+      await once(proc, "spawn"); // rejects if the process emits "error" instead
+      proc.unref();
+      return true;
+    } catch (e) {
+      console.error("Could not start Chrome", e);
+    }
   }
   return false;
 }

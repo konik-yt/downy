@@ -107,3 +107,10 @@ test("an install waits for the yt-dlp update and then looks for the tools again"
   assert.equal((await installing).error, null);
 });
 
+test("a Chrome that cannot start counts as missing instead of crashing Downy", async (t) => {
+  const root = tempDir(t);
+  // A folder with the program's name exists but does not run.
+  fs.mkdirSync(path.join(root, "Google", "Chrome", "Application", "chrome.exe"), { recursive: true });
+  setEnv(t, { PROGRAMFILES: root, "PROGRAMFILES(X86)": "", LOCALAPPDATA: "" });
+  assert.equal(await openChrome(), false);
+});
