@@ -52,6 +52,12 @@ test("pages load only local scripts and styles that exist", () => {
   }
 });
 
+test("a dialog closes even when a field in it holds a value the browser calls invalid", () => {
+  const forms = all(/<form([^>]*\bmethod="dialog"[^>]*)>/g, read(RENDERER, "index.html"));
+  assert.ok(forms.length);
+  for (const attrs of forms) assert.match(attrs, /\bnovalidate\b/);
+});
+
 test("every call in preload.js has a handler in the main process", () => {
   const preload = read(MAIN, "preload.js");
   const main = read(MAIN, "main.js") + read(MAIN, "prompt.js");

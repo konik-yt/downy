@@ -2911,6 +2911,12 @@ function wire() {
   $("schStop").addEventListener("input", onStop);
   $("schStop").addEventListener("change", onStop);
   $("schAfter").addEventListener("change", (e) => saveSchedule({ after: e.target.value }));
+  // A time left empty is never saved, so the field goes back to the saved one.
+  for (const time of [$("schStart"), $("schStop")]) {
+    time.addEventListener("blur", () => {
+      if (!time.value) renderSchedule();
+    });
+  }
 
   downy.onDownloads((delta) => {
     const list = applyDelta(state.byId, delta);
