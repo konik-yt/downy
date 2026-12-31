@@ -289,7 +289,14 @@ if (!app.requestSingleInstanceLock()) {
     settings = new Settings(dataDir);
     cache = new InfoCache(path.join(dataDir, "cache"));
     manager = new Manager({ dataDir, cache, settings });
-    scheduler = new Scheduler({ dataDir, manager, power: realPower({ quit: () => app.quit() }) });
+    const power = realPower({
+      save: saveForExit,
+      quit: (err) => {
+        if (err) dialog.showErrorBox("Downy could not shut down Windows", `Your downloads are saved and Downy closes now.\n\n${err.message}`);
+        app.exit(0);
+      },
+    });
+    scheduler = new Scheduler({ dataDir, manager, power });
     cache.prune(manager.infoFiles());
     prompts = new Prompts({
       manager, cache, settings, icon: icon("icon.png"),
@@ -382,19 +389,24 @@ if (!app.requestSingleInstanceLock()) {
 
   // With "Keep running in the tray" on, closing only hides the window, so this runs
   // when that setting is off. Quit through before-quit so downloads are saved as paused.
+  // A second quit does not wait for the save, so windows that close during it must not cause one.
   app.on("window-all-closed", () => {
-    if (!settings?.get().closeToTray) app.quit();
+    if (!quitting && !settings?.get().closeToTray) app.quit();
   });
 
-  app.on("before-quit", async (e) => {
-    if (quitting) return;
+  async function saveForExit() {
     quitting = true;
-    e.preventDefault();
     scheduler?.close();
     closeCountdown();
     // A restart for an update picks the running downloads up again once the new version starts.
     await manager?.shutdown({ resume: restartForUpdate });
     tray?.destroy();
+  }
+
+  app.on("before-quit", async (e) => {
+    if (quitting) return;
+    e.preventDefault();
+    await saveForExit();
     updater?.install(restartForUpdate); // a downloaded update also installs when Downy quits from the tray
     app.exit(0);
   });

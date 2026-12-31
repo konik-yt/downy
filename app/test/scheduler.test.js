@@ -486,6 +486,39 @@ test("realPower records fake sleep and shutdown when DOWNY_FAKE_POWER is set", (
   assert.equal(quitCalls, 0);
 });
 
+test("realPower shuts Windows down only after the downloads are saved, and quits with the error", async (t) => {
+  // power.js is loaded again with a fake execFile, so no version of it can reach the real shutdown.
+  const childProcess = require("child_process");
+  const file = require.resolve("../src/main/power");
+  const { execFile } = childProcess;
+  const loaded = require.cache[file];
+  const prev = process.env.DOWNY_FAKE_POWER;
+  const steps = [];
+  const denied = new Error("Access is denied");
+  childProcess.execFile = (command, args, options, done) => {
+    steps.push(command);
+    done(denied);
+  };
+  delete require.cache[file];
+  delete process.env.DOWNY_FAKE_POWER;
+  t.after(() => {
+    childProcess.execFile = execFile;
+    require.cache[file] = loaded;
+    if (prev !== undefined) process.env.DOWNY_FAKE_POWER = prev;
+  });
+
+  const power = require("../src/main/power").realPower({
+    save: async () => {
+      steps.push("save starts");
+      await new Promise((r) => setImmediate(r));
+      steps.push("saved");
+    },
+    quit: (err) => steps.push(err),
+  });
+  await power.shutdown();
+  assert.deepEqual(steps, ["save starts", "saved", "shutdown", denied]);
+});
+
 test("realPower keepAwake never requires electron in plain Node", (t) => {
   // From Electron 42, requiring the package in plain Node downloads the runtime.
   const Module = require("module");
