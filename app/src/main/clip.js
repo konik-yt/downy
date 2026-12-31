@@ -26,7 +26,7 @@ function parseClip(raw, duration = 0) {
     throw new Error("Enter the start and the end as times, like 1:15");
   }
   const clip = { start: Math.round(raw.start), end: Math.round(raw.end) };
-  if (clip.start < 0) throw new Error("The start can't be before 0:00");
+  if (raw.start < 0) throw new Error("The start can't be before 0:00");
   if (clip.end <= clip.start) throw new Error("The end must come after the start");
   if (duration > 0 && clip.end > Math.ceil(duration)) throw new Error(`The end is past the end of the video, ${timecode(Math.round(duration))}`);
   if (!Number.isSafeInteger(clip.end)) throw new Error("That time is too long");
@@ -82,6 +82,7 @@ function readSidx(buf, box) {
   let p = box.at + box.head;
   if (p + 12 > end) return null;
   const version = buf[p];
+  if (version > 1) return null;
   p += 8; // version, flags, reference_ID
   const timescale = buf.readUInt32BE(p);
   p += 4;
@@ -97,6 +98,7 @@ function readSidx(buf, box) {
     first = Number(buf.readBigUInt64BE(p + 8));
     p += 16;
   }
+  if (!Number.isSafeInteger(ept) || !Number.isSafeInteger(first)) return null;
   p += 2; // reserved
   const count = buf.readUInt16BE(p);
   p += 2;

@@ -25,6 +25,7 @@ test("parseClip returns whole seconds, and null for the whole video or no range"
 
 test("parseClip explains a range that cannot be used", () => {
   assert.throws(() => parseClip({ start: -1, end: 30 }, 600), /start can't be before/);
+  assert.throws(() => parseClip({ start: -0.4, end: 30 }, 600), /start can't be before/);
   assert.throws(() => parseClip({ start: 30, end: 30 }, 600), /end must come after/);
   assert.throws(() => parseClip({ start: 90, end: 30 }, 600), /end must come after/);
   assert.throws(() => parseClip({ start: 30, end: 601 }, 600), /past the end of the video, 10:00/);
@@ -137,6 +138,21 @@ test("plan leaves a stream whole when its index points at another index", () => 
   const at = hier.indexOf("sidx") - 4 + 8 + 4 + 4 + 4 + 8 + 4; // the first reference
   hier.writeUInt32BE((hier.readUInt32BE(at) | 0x80000000) >>> 0, at);
   assert.equal(plan(hier, { start: 0, end: 5 }), null);
+});
+
+test("plan leaves a stream whole when its index has an unknown version or numbers too big to count with", () => {
+  const { file } = fragmentedMp4({ frags: evenFrags(), version: 1 });
+  const at = file.indexOf("sidx") + 4;
+  const clip = { start: 0, end: 5 };
+  assert.ok(plan(file, clip));
+  const v2 = Buffer.from(file);
+  v2.writeUInt8(2, at);
+  assert.equal(plan(v2, clip), null);
+  for (const field of [12, 20]) { // the start time and the gap before the first fragment
+    const huge = Buffer.from(file);
+    huge.writeBigUInt64BE(2n ** 60n, at + field);
+    assert.equal(plan(huge, clip), null);
+  }
 });
 
 test("split makes an init stream and a clip stream that keep the format id", () => {
