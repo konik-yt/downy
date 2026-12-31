@@ -27,7 +27,27 @@ const DEFAULTS = {
 
 const LIMITS = { connections: [1, 32], maxActive: [1, 10], speedLimit: [1024, 1024 ** 4] };
 const LIST_MAX = 20; // entries kept in a list setting
-const THEMES = new Set(["original", "ice", "rose"]);
+const CHOICES = { theme: ["original", "ice", "rose"], limitUnit: ["KB", "MB"] };
+
+// Copies the usable values of raw over base. The rest of base stays.
+function merge(base, raw) {
+  const next = { ...base };
+  for (const [k, v] of Object.entries(raw || {})) {
+    if (!Object.hasOwn(DEFAULTS, k)) continue;
+    if (CHOICES[k]) {
+      if (CHOICES[k].includes(v)) next[k] = v;
+    } else if (typeof DEFAULTS[k] === "boolean") next[k] = !!v;
+    else if (typeof DEFAULTS[k] === "number") {
+      const [lo, hi] = LIMITS[k];
+      const n = Math.round(parseFloat(v)); // not Number(), which reads null and "" as 0
+      if (Number.isFinite(n)) next[k] = Math.min(hi, Math.max(lo, n));
+    } else if (Array.isArray(DEFAULTS[k])) {
+      // The newest entries are last, so a full list drops the oldest.
+      if (Array.isArray(v)) next[k] = v.filter((x) => typeof x === "string").slice(-LIST_MAX);
+    } else if (typeof v === "string" && v.trim()) next[k] = v.trim(); // a blank folder would mean wherever Downy runs from
+  }
+  return next;
+}
 
 class Settings extends EventEmitter {
   constructor(dir) {
@@ -35,14 +55,14 @@ class Settings extends EventEmitter {
     this.file = path.join(dir, "settings.json");
     let saved = {};
     try {
-      saved = JSON.parse(fs.readFileSync(this.file, "utf8"));
-      // Settings saved by a version without the welcome screen belong to someone already set up.
-      if (saved && typeof saved === "object" && saved.onboarded === undefined) saved.onboarded = true;
-      // A blank folder would make paths relative to wherever Downy runs from.
-      for (const k of Object.keys(saved || {})) if (typeof DEFAULTS[k] === "string" && !String(saved[k] ?? "").trim()) delete saved[k];
+      const raw = JSON.parse(fs.readFileSync(this.file, "utf8"));
+      if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+        // Settings saved by a version without the welcome screen belong to someone already set up.
+        saved = { onboarded: true, ...raw };
+      }
     } catch {}
-    this.values = { ...DEFAULTS, ...saved };
-    if (!THEMES.has(this.values.theme)) this.values.theme = DEFAULTS.theme;
+    // Keys this version doesn't know stay in the file, for a newer Downy.
+    this.values = merge({ ...saved, ...DEFAULTS }, saved);
   }
 
   get() {
@@ -50,21 +70,7 @@ class Settings extends EventEmitter {
   }
 
   set(patch) {
-    const next = { ...this.values };
-    for (const [k, v] of Object.entries(patch || {})) {
-      if (!(k in DEFAULTS)) continue;
-      if (k === "theme") {
-        if (THEMES.has(v)) next.theme = v;
-      } else if (typeof DEFAULTS[k] === "boolean") next[k] = !!v;
-      else if (typeof DEFAULTS[k] === "number") {
-        const [lo, hi] = LIMITS[k];
-        const n = Math.round(Number(v));
-        if (Number.isFinite(n)) next[k] = Math.min(hi, Math.max(lo, n));
-      } else if (Array.isArray(DEFAULTS[k])) {
-        // The newest entries are last, so a full list drops the oldest.
-        if (Array.isArray(v)) next[k] = v.filter((x) => typeof x === "string").slice(-LIST_MAX);
-      } else if (typeof v === "string" && v.trim()) next[k] = v.trim();
-    }
+    const next = merge(this.values, patch);
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     fs.writeFileSync(this.file, JSON.stringify(next, null, 2));
     this.values = next;
