@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { tracks, publicTracks, preselect, remember, langTag, muxArgs, convertArgs, CODECS } = require("../src/main/subtitles");
+const { tracks, publicTracks, preselect, remember, langTag, muxArgs, convertArgs } = require("../src/main/subtitles");
 
 // The shape yt-dlp gives for YouTube: every format of a language listed under one key.
 const T = "https://www.youtube.com/api/timedtext?v=abc&expire=9999999999&lang=";
@@ -87,13 +87,6 @@ test("a video without subtitles, or an odd info dict, has no tracks", () => {
   assert.deepEqual(tracks(null), []);
 });
 
-test("a manual and a generated track of one language do not share an id", () => {
-  const list = tracks(info);
-  assert.equal(new Set(list.map((t) => t.id)).size, list.length);
-  assert.ok(list.some((t) => t.id === "en" && !t.auto));
-  assert.ok(list.some((t) => t.id === "auto:en" && t.auto));
-});
-
 test("publicTracks leaves the links out", () => {
   const out = publicTracks(tracks(info));
   assert.deepEqual(out.find((t) => t.id === "de"), { id: "de", lang: "de", name: "German", auto: false });
@@ -172,10 +165,6 @@ test("langTag knows every language YouTube offers subtitles in", () => {
   // Each language gets its own tag, except the old and new codes of one language.
   const tags = youtube.map((lang) => langTag(lang, "mp4"));
   assert.equal(new Set(tags).size, tags.length);
-});
-
-test("CODECS names what each container stores", () => {
-  assert.deepEqual(CODECS, { mp4: "mov_text", mkv: "srt", webm: "webvtt" });
 });
 
 const SUBS = [

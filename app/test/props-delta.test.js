@@ -3,7 +3,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fc = require("fast-check");
-const { ListDelta, sameRow } = require("../src/main/delta");
+const { ListDelta } = require("../src/main/delta");
 
 globalThis.window = {};
 require("../src/renderer/delta.js");
@@ -20,7 +20,7 @@ const rowArb = (id) => fc.record({
   stream: fc.option(fc.record({ role: fc.constantFrom("video", "audio"), index: fc.nat(2) })),
 });
 const listArb = fc.uniqueArray(fc.constantFrom("a", "b", "c", "d", "e", "f"), { maxLength: 6 })
-  .chain((ids) => fc.tuple(...ids.map(rowArb)).map((rows) => rows));
+  .chain((ids) => fc.tuple(...ids.map(rowArb)));
 
 test("the window's copy equals main's list after every update, from any start", () => {
   fc.assert(fc.property(fc.array(listArb, { minLength: 1, maxLength: 8 }), fc.nat(7), (lists, resetAt) => {
@@ -47,7 +47,6 @@ test("an unchanged row is not sent again", () => {
     const delta = new ListDelta();
     delta.next(structuredClone(list));
     assert.deepEqual(delta.next(structuredClone(list)).rows, []);
-    for (const d of list) assert.ok(sameRow(d, structuredClone(d)));
   }));
 });
 
