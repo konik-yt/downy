@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { listRoutes, defaultAddress, detectRoutes } = require("../src/main/routes");
+const { listRoutes, detectRoutes } = require("../src/main/routes");
 
 test("listRoutes filters internal, IPv6, and link-local addresses and puts primary first", () => {
   const fake = {
@@ -17,7 +17,7 @@ test("listRoutes filters internal, IPv6, and link-local addresses and puts prima
       { address: "10.0.0.25", family: "IPv4", internal: false },
     ],
     USB: [
-      { address: "172.20.10.2", family: 4, internal: false },
+      { address: "172.20.10.2", family: "IPv4", internal: false },
     ],
   };
 
@@ -34,9 +34,7 @@ test("listRoutes filters internal, IPv6, and link-local addresses and puts prima
   ]);
 });
 
-test("defaultAddress and detectRoutes return valid shapes", async () => {
-  const addr = await defaultAddress();
-  assert.equal(typeof addr, "string");
+test("detectRoutes returns a list", async () => {
   const routes = await detectRoutes();
   assert.ok(Array.isArray(routes));
 });

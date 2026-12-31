@@ -4,13 +4,12 @@ const { Agent } = require("undici");
 
 const agents = new Map();
 
-function listRoutes(interfaces = os.networkInterfaces(), defaultAddr = "") {
+function listRoutes(interfaces, defaultAddr) {
   const routes = [];
-  for (const [name, addrs] of Object.entries(interfaces || {})) {
-    for (const info of addrs || []) {
-      if (!info || info.internal) continue;
-      if (info.family !== "IPv4" && info.family !== 4) continue;
-      if (!info.address || info.address.startsWith("169.254.")) continue;
+  for (const [name, addrs] of Object.entries(interfaces)) {
+    for (const info of addrs) {
+      if (info.internal || info.family !== "IPv4") continue;
+      if (info.address.startsWith("169.254.")) continue;
       routes.push({ name, address: info.address, primary: info.address === defaultAddr });
     }
   }
@@ -59,4 +58,4 @@ function agentFor(address) {
   return agent;
 }
 
-module.exports = { listRoutes, defaultAddress, detectRoutes, agentFor };
+module.exports = { listRoutes, detectRoutes, agentFor };
