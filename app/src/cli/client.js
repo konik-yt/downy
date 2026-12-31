@@ -173,7 +173,8 @@ function createClient({
   const rawStartTimeout = Number(startTimeoutMs ?? env.DOWNY_START_TIMEOUT_MS ?? 15000);
   const resolvedStartTimeout = Number.isFinite(rawStartTimeout) && rawStartTimeout > 0 ? rawStartTimeout : 15000;
   const noAutostart = noStart || /^(1|true)$/i.test(String(env.DOWNY_NO_AUTOSTART || "").trim());
-  const authErrors = new WeakSet();
+  // Errors where something answered on the port, so starting Downy would not help.
+  const answeredErrors = new WeakSet();
   const agent = new http.Agent({ keepAlive: true, maxSockets: 4 });
   let cachedToken = "";
   let readyPromise = null;
@@ -279,13 +280,15 @@ function createClient({
         code: "APP_UNREACHABLE",
         exitCode: EXIT.APP_UNREACHABLE,
       });
-      authErrors.add(err);
+      answeredErrors.add(err);
       throw err;
     }
 
     if (res.status >= 400) {
       const apiCode = res.json && typeof res.json.code === "string" ? res.json.code : "";
       if (res.status === 404 && apiCode !== "NOT_FOUND") {
+        // Every Downy has /api/status.
+        if (urlPath === "/api/status") throw notDownyError();
         throw new CliError("Downy is older than this CLI; restart or update Downy.", {
           code: "API_ERROR",
           exitCode: EXIT.GENERAL,
@@ -301,19 +304,26 @@ function createClient({
     return res.json ?? {};
   }
 
+  function notDownyError() {
+    const err = new CliError(`Unexpected response from 127.0.0.1:${resolvedPort} (not Downy).`, {
+      code: "APP_UNREACHABLE",
+      exitCode: EXIT.APP_UNREACHABLE,
+    });
+    answeredErrors.add(err);
+    return err;
+  }
+
+  async function checkStatus() {
+    const res = await call("GET", "/api/status", undefined, { timeoutMs: 2000, forceTokenRead: true });
+    if (!res.ok) throw notDownyError();
+    return res;
+  }
+
   async function ensureRunning() {
     try {
-      const res = await call("GET", "/api/status", undefined, { timeoutMs: 2000, forceTokenRead: true });
-      if (res && res.ok) return res;
-      throw new CliError(`Unexpected response from 127.0.0.1:${resolvedPort} (not Downy).`, {
-        code: "APP_UNREACHABLE",
-        exitCode: EXIT.APP_UNREACHABLE,
-      });
+      return await checkStatus();
     } catch (err) {
-      if (authErrors.has(err)) throw err;
-      if (err.code !== "APP_UNREACHABLE") throw err;
-      if (err.message.startsWith("Unexpected response")) throw err;
-      if (noAutostart) throw err;
+      if (err.code !== "APP_UNREACHABLE" || answeredErrors.has(err) || noAutostart) throw err;
     }
 
     const launcher = findAppLauncher({ env, baseDir });
@@ -361,8 +371,7 @@ function createClient({
         });
       }
       try {
-        const res = await call("GET", "/api/status", undefined, { timeoutMs: 2000, forceTokenRead: true });
-        if (res && res.ok) return res;
+        return await checkStatus();
       } catch (err) {
         if (err.code !== "APP_UNREACHABLE") throw err;
       }

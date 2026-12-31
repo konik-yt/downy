@@ -167,6 +167,32 @@ test("a DOWNY_APP that does not exist is reported instead of starting another co
   );
 });
 
+test("another program answering 404 on the port is reported as not Downy, and Downy is not started", async (t) => {
+  const port = await freePort();
+  const other = http.createServer((req, res) => {
+    res.writeHead(404);
+    res.end("Not Found");
+  });
+  await new Promise((resolve) => other.listen(port, "127.0.0.1", resolve));
+  const client = createClient({
+    port,
+    userDataDir: os.tmpdir(),
+    env: { DOWNY_APP: process.execPath },
+    spawnFn: () => assert.fail("must not start Downy on a port in use"),
+  });
+  t.after(async () => {
+    client.close();
+    await new Promise((resolve) => {
+      other.closeAllConnections();
+      other.close(resolve);
+    });
+  });
+  await assert.rejects(
+    () => client.list(),
+    (err) => err.exitCode === EXIT.APP_UNREACHABLE && err.code === "APP_UNREACHABLE" && /not Downy/.test(err.message),
+  );
+});
+
 test("parseRate and parseArgs validate rates, options, and commands", () => {
   assert.equal(parseRate("0"), 0);
   assert.equal(parseRate("1024"), 1024);
