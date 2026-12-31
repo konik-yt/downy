@@ -1115,14 +1115,16 @@
 
   hydrateLatestRelease();
 
-  /* ---------------------------------------- reposition pills on resize */
+  /* ----------------- reposition pills when the tabs change size */
 
-  window.addEventListener("resize", () => {
+  function replacePills() {
     const activeTheme = themeButtons.find((b) => b.getAttribute("aria-pressed") === "true");
     const activeHero = heroTabBtns.find((b) => b.getAttribute("aria-selected") === "true");
     const activeWb = wbTabs.find((b) => b.getAttribute("aria-selected") === "true");
     placePill(themeBar, activeTheme, true);
     placePill(heroTabsBar, activeHero, true);
     placePill(wbTabsBar, activeWb, true);
-  });
+  }
+  window.addEventListener("resize", replacePills);
+  document.fonts.addEventListener("loadingdone", replacePills);
 })();
