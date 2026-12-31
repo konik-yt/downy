@@ -324,7 +324,7 @@ async function click(run, sel, kind, text) {
 // Presses the left button on the centre of the element, moves the mouse by dx and dy in steps
 // with real mouse events, and lets go, like a user dragging a handle. With mid, a screenshot named
 // mid is taken while the button is still down, to catch what shows only during a drag.
-async function drag(run, sel, kind, { dx, dy = 0, steps = 12, mid } = {}) {
+async function drag(run, sel, kind, { dx, dy, steps, mid }) {
   let file = null;
   await withPage(run, kind, async (c) => {
     const box = await aim(c, sel, `document.querySelector(${JSON.stringify(sel)})`, async () => {
@@ -901,12 +901,14 @@ async function main() {
     }
     case "drag": {
       const run = readRun();
-      const dy = Number(flag("--dy") || 0);
-      const steps = Number(flag("--steps") || 12);
+      const dy = Number(flag("--dy") ?? 0);
+      const steps = Number(flag("--steps") ?? 12);
       const mid = flag("--shot");
       const dx = Number(argv[2]);
-      if (!argv[1] || !Number.isFinite(dx)) throw new Error("usage: drag <css> <dx> [--dy n] [--steps n] [--shot name]");
-      const file = await drag(run, argv[1], kind, { dx, dy, steps, mid: typeof mid === "string" ? mid : undefined });
+      if (!argv[1] || !Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isInteger(steps) || steps < 1) {
+        throw new Error("usage: drag <css> <dx> [--dy n] [--steps n] [--shot name], with at least 1 step");
+      }
+      const file = await drag(run, argv[1], kind, { dx, dy, steps, mid });
       log(run, `drag ${kind} ${argv[1]} by ${dx},${dy}${file ? ` shot ${file}` : ""}`);
       return console.log(`dragged ${argv[1]} by ${dx},${dy}${file ? `\n${file}` : ""}`);
     }
