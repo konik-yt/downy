@@ -550,6 +550,7 @@ module.exports = {
   parseConnections,
   parsePositiveSeconds,
   validateUrl,
+  findOption,
   COMMANDS,
   GLOBAL_OPTIONS,
 };

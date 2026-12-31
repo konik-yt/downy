@@ -2,7 +2,7 @@
 const fs = require("fs");
 const path = require("path");
 const { EXIT, CliError } = require("./errors");
-const { parseArgs } = require("./parse");
+const { parseArgs, findOption, COMMANDS, GLOBAL_OPTIONS } = require("./parse");
 const { completionScript } = require("./completion");
 const {
   formatDownloadDetail,
@@ -27,16 +27,20 @@ function readVersion() {
   return "0.0.0";
 }
 
+// Picks the error format when parseArgs throws, so it reads --json even after the word that failed.
 function detectJsonMode(argv, stdoutIsTTY) {
-  let override = null;
-  if (Array.isArray(argv)) {
-    for (const token of argv) {
-      if (token === "--") break;
-      if (token === "--json") override = true;
-      else if (token === "--no-json") override = false;
-    }
+  let json = !stdoutIsTTY;
+  let command = null;
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i];
+    if (token === "--") break;
+    if (token === "--json") json = true;
+    else if (token === "--no-json") json = false;
+    else if (!token.startsWith("-")) command ??= COMMANDS.get(token);
+    // The next word is this option's value.
+    else if (findOption([...GLOBAL_OPTIONS, ...(command?.options ?? [])], token)?.parse) i += 1;
   }
-  return override !== null ? override : !stdoutIsTTY;
+  return json;
 }
 
 async function run(argv = [], io = {}) {

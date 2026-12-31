@@ -193,6 +193,19 @@ test("another program answering 404 on the port is reported as not Downy, and Do
   );
 });
 
+test("an option value that looks like --json does not pick the error format", async () => {
+  const errorFor = async (argv, stdoutIsTTY) => {
+    let stderr = "";
+    await runCliInProcess(argv, { stdout: { write() {} }, stderr: { write(chunk) { stderr += chunk; } }, stdoutIsTTY });
+    return stderr;
+  };
+  assert.equal(JSON.parse(await errorFor(["add", "--dir", "--no-json", "ftp://bad"], false)).code, "BAD_URL");
+  assert.match(await errorFor(["add", "--name", "--json", "ftp://bad"], true), /^Error: /);
+  // A real --json still counts, even after the word that failed.
+  assert.equal(JSON.parse(await errorFor(["status", "id", "--name", "--json"], true)).code, "USAGE");
+  assert.equal(JSON.parse(await errorFor(["nonsense", "--json"], true)).code, "USAGE");
+});
+
 test("parseRate and parseArgs validate rates, options, and commands", () => {
   assert.equal(parseRate("0"), 0);
   assert.equal(parseRate("1024"), 1024);
