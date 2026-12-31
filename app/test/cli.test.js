@@ -128,6 +128,21 @@ test("createClient auto-starts Downy in tray, strips ELECTRON_RUN_AS_NODE, and r
   assert.equal(receivedToken, freshToken);
 });
 
+test("auto-start drops ELECTRON_RUN_AS_NODE however it is spelled", async () => {
+  let childEnv = null;
+  const client = createClient({
+    port: await freePort(),
+    userDataDir: os.tmpdir(),
+    env: { DOWNY_APP: process.execPath, electron_run_as_node: "1" },
+    spawnFn: (command, args, options) => {
+      childEnv = options.env;
+      return { on: (event, listener) => listener(new Error("not started")) };
+    },
+  });
+  await assert.rejects(() => client.list(), { code: "APP_UNREACHABLE" });
+  assert.deepEqual(Object.keys(childEnv).filter((k) => /^electron_run_as_node$/i.test(k)), []);
+});
+
 test("parseRate and parseArgs validate rates, options, and commands", () => {
   assert.equal(parseRate("0"), 0);
   assert.equal(parseRate("1024"), 1024);

@@ -319,7 +319,10 @@ function createClient({
     }
 
     const childEnv = { ...env };
-    delete childEnv.ELECTRON_RUN_AS_NODE;
+    // Windows ignores the case of variable names, but this copy does not.
+    for (const key of Object.keys(childEnv)) {
+      if (key.toUpperCase() === "ELECTRON_RUN_AS_NODE") delete childEnv[key];
+    }
     childEnv.DOWNY_PORT = String(resolvedPort);
     if (env.DOWNY_USER_DATA || userDataDir) {
       childEnv.DOWNY_USER_DATA = resolvedDataDir;
