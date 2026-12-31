@@ -1858,12 +1858,20 @@ function isYoutube(url) {
   }
 }
 
+// Only the newest lookup may change the composer, and only while its link is still in the box.
+let linkRequest = 0;
+
 async function addFile(url) {
+  const req = ++linkRequest;
   const send = $("sendBtn");
   send.disabled = true;
   setHint("Checking the link", false, "loader");
   try {
     const res = await downy.addFile(url, undefined, state.scheduleMode);
+    if (req !== linkRequest || $("url").value.trim() !== url) {
+      if (!res.ok) toast(res.error, true);
+      return;
+    }
     if (!res.ok) return setHint(res.error, true, "alert");
     if (res.data.zip) return openZip(url, res.data.zip);
     if (res.data.dupe) {
@@ -1877,15 +1885,13 @@ async function addFile(url) {
     state.folder = null;
     flash(res.data.id);
   } finally {
-    send.disabled = false;
+    // A newer request owns the button now.
+    if (req === linkRequest) send.disabled = false;
   }
 }
 
-// Only the newest lookup may open the picker, and only while its link is still in the box.
-let formatsRequest = 0;
-
 async function getFormats(url) {
-  const req = ++formatsRequest;
+  const req = ++linkRequest;
   const send = $("sendBtn");
   send.disabled = true;
   send.classList.add("busy");
@@ -1895,7 +1901,7 @@ async function getFormats(url) {
   setHint("Reading formats from YouTube", false, "loader");
   try {
     const res = await downy.formats(url);
-    if (req !== formatsRequest || $("url").value.trim() !== url) return;
+    if (req !== linkRequest || $("url").value.trim() !== url) return;
     if (!res.ok) {
       setHint(res.error, true, "alert");
       return;
@@ -1907,7 +1913,7 @@ async function getFormats(url) {
   } finally {
     // A newer request owns the button now, and an error from this stale one is dropped.
     // eslint-disable-next-line no-unsafe-finally
-    if (req !== formatsRequest) return;
+    if (req !== linkRequest) return;
     send.disabled = false;
     send.classList.remove("busy");
     send.dataset.icon = "arrowUp";
