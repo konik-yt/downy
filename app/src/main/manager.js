@@ -1334,9 +1334,12 @@ class Manager extends EventEmitter {
   }
 
   // scope "done" clears finished downloads, "failed" clears failed and cancelled ones, anything else clears both.
+  // Returns how many it cleared.
   clearFinished(scope) {
     const match = scope === "done" ? (s) => s === "done" : scope === "failed" ? (s) => s === "error" || s === "cancelled" : (s) => FINISHED.has(s);
-    this.remove([...this.jobs.values()].filter((j) => match(j.status)).map((j) => j.id));
+    const ids = [...this.jobs.values()].filter((j) => match(j.status)).map((j) => j.id);
+    this.remove(ids);
+    return ids.length;
   }
 
   // With resume, downloads that were running come back queued instead of paused.

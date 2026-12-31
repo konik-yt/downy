@@ -277,7 +277,7 @@ test("control calls reach the manager with a string id", async (t) => {
 });
 
 test("a body over 1 MB or that is not a JSON object is refused", async (t) => {
-  const { ext, cli, calls } = await start(t, { manager: { jobs: new Map() } });
+  const { ext, cli, calls } = await start(t);
   const big = await ext("/api/pause", { method: "POST", body: JSON.stringify({ id: "x".repeat(1.2e6) }) });
   assert.equal(big.status, 413);
   for (const body of ['{"status":"done', '"done"', "[]", "null"]) {
@@ -445,7 +445,9 @@ test("/api/cli/clear clears done, failed, or both and counts what it removed", a
       // Same scopes as Manager.clearFinished: "failed" is error and cancelled.
       clearFinished: (scope) => {
         const match = scope === "done" ? (st) => st === "done" : scope === "failed" ? (st) => st === "error" || st === "cancelled" : (st) => ["done", "error", "cancelled"].includes(st);
-        for (const [id, j] of jobs) if (match(j.status)) jobs.delete(id);
+        const ids = [...jobs.values()].filter((j) => match(j.status)).map((j) => j.id);
+        for (const id of ids) jobs.delete(id);
+        return ids.length;
       },
     },
   });
