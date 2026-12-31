@@ -356,6 +356,7 @@ test("missed start inside the window fires at once on restart", (t) => {
   const power2 = fakePower();
   const s2 = new Scheduler({ dataDir: dir, manager: manager2, power: power2, now: () => now, every: 1e9 });
   t.after(() => s2.close());
+  s2.start();
 
   assert.equal(s2.get().running, true);
   assert.equal(manager2.get("j1").status, "queued");
@@ -374,6 +375,7 @@ test("missed start after the stop time does not fire and waits for the next day"
   const power2 = fakePower();
   const s2 = new Scheduler({ dataDir: dir, manager: manager2, power: power2, now: () => now, every: 1e9 });
   t.after(() => s2.close());
+  s2.start();
 
   assert.equal(s2.get().running, false);
   assert.equal(manager2.get("j1").status, "scheduled");
@@ -405,6 +407,7 @@ test("schedule.json survives restart including an open run, which keeps releasin
   const power2 = fakePower();
   const s2 = new Scheduler({ dataDir: dir, manager: manager2, power: power2, now: () => now, every: 1e9 });
   t.after(() => s2.close());
+  s2.start();
 
   const view = s2.get();
   assert.equal(view.start, "02:00");
@@ -416,6 +419,26 @@ test("schedule.json survives restart including an open run, which keeps releasin
   assert.equal(manager2.get("j1").status, "queued");
   assert.equal(manager2.get("j2").status, "queued");
   assert.deepEqual(power2.calls.awake, [true]);
+});
+
+test("a run that finished before a restart announces its countdown to listeners", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const dir = tempDir(t);
+  const now = localMs(2026, 11, 30, 3, 0);
+  const run = { since: localMs(2026, 11, 30, 2, 0), until: null, ids: ["j1"] };
+  fs.writeFileSync(path.join(dir, "schedule.json"), JSON.stringify({ start: "02:00", stop: "", repeat: "daily", after: "shutdown", handled: run.since, run }));
+  const power = fakePower();
+  const s = new Scheduler({ dataDir: dir, manager: fakeManager([{ id: "j1", status: "done" }]), power, now: () => now, every: 1e9 });
+  t.after(() => s.close());
+
+  const changes = [];
+  s.on("change", (v) => changes.push(v));
+  s.start();
+  assert.deepEqual(changes.map((v) => v.countdown), [{ action: "shutdown", at: now + 60_000 }]);
+
+  s.cancelCountdown();
+  t.mock.timers.tick(60_000);
+  assert.equal(power.calls.shutdown, 0);
 });
 
 test("realPower records fake sleep and shutdown when DOWNY_FAKE_POWER is set", (t) => {

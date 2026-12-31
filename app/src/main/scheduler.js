@@ -60,6 +60,7 @@ class Scheduler extends EventEmitter {
     this.manager = manager;
     this.power = power;
     this.now = now;
+    this.every = every;
     this.countdown = null;
     this._countdownTimer = null;
     this._timer = null;
@@ -69,11 +70,13 @@ class Scheduler extends EventEmitter {
     this.state = loaded.state;
     if (loaded.needsSave) this._save();
     this._lastView = this._view(this.now());
+  }
 
+  // Call it once "change" has a listener. The first tick can start a countdown, and the user has to see it.
+  start() {
     this.tick();
-
-    if (Number.isFinite(every) && every > 0) {
-      this._timer = setInterval(() => this.tick(), Math.min(every, MAX_INTERVAL_MS));
+    if (Number.isFinite(this.every) && this.every > 0) {
+      this._timer = setInterval(() => this.tick(), Math.min(this.every, MAX_INTERVAL_MS));
       this._timer.unref?.();
     }
   }

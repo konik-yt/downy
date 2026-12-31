@@ -328,6 +328,7 @@ if (!app.requestSingleInstanceLock()) {
       }
       applyLogin();
     });
+    scheduler.start();
     // Files in a batch get one notification when the batch ends, not one each.
     manager.on("finished", (d) => {
       if (d.batch || !settings.get().notify || !Notification.isSupported()) return;
