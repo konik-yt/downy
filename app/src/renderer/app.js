@@ -329,6 +329,9 @@ const isFull = (d) => LIVE.has(d.status) || d.status === "paused";
 // A section with more than CAP_OVER rows shows CAP_SHOW of them until the user asks for the rest.
 const CAP_OVER = 12;
 const CAP_SHOW = 8;
+// A paged section is the whole list, so it grows as the user scrolls instead of hiding rows behind a button.
+const isLong = (g) => g.items.length > CAP_OVER && !g.paged;
+const isCapped = (g) => isLong(g) && !prefs.expanded.has(g.id);
 // The Downloads tab shows this many of today's finished files when nothing runs.
 const TODAY_SHOW = 5;
 // The Finished list shows whole days until about this many rows are on the page, and as many again
@@ -1137,9 +1140,8 @@ function render() {
     if (g.batch) updateBatchRow(s.batch, g.batch, est);
 
     const items = g.items;
-    // A paged section is the whole list, so it grows as the user scrolls instead of hiding rows behind a button.
-    const long = items.length > CAP_OVER && !g.paged;
-    const capped = long && !prefs.expanded.has(g.id);
+    const long = isLong(g);
+    const capped = isCapped(g);
     const shown = capped ? items.slice(0, CAP_SHOW) : g.paged ? items.slice(0, budget) : items;
     if (g.paged && shown.length < items.length) cut = true;
     // While a row is being dragged, its section keeps the order the user is making.
@@ -2218,19 +2220,21 @@ function reveal(id) {
   if (!d) return;
   if (state.tab !== tabOf(d) || state.folder) openTab(tabOf(d));
   if (searching() && !found(d)) clearSearch();
-  const g = groups(viewOf()).find((x) => x.items.some((y) => y.id === id));
+  const gs = groups(viewOf());
+  const g = gs.find((x) => x.items.some((y) => y.id === id));
   if (!g) return;
   const at = g.items.findIndex((y) => y.id === id);
-  if (g.paged) {
-    if (at >= state.shownRows) {
-      state.shownRows = at + 1;
-      render();
-    }
-  } else if (at >= CAP_SHOW && g.items.length > CAP_OVER && !prefs.expanded.has(g.id)) {
+  // The Finished list stops after shownRows rows, so it has to reach this section, or this row when paged.
+  const above = sum(gs.slice(0, gs.indexOf(g)), (x) => (isCapped(x) ? CAP_SHOW : x.items.length));
+  const rows = above + (g.paged ? at + 1 : 1);
+  const hidden = at >= CAP_SHOW && isCapped(g);
+  if (!hidden && rows <= state.shownRows) return;
+  if (hidden) {
     prefs.expanded.add(g.id);
     savePrefs();
-    render();
   }
+  state.shownRows = Math.max(state.shownRows, rows);
+  render();
 }
 
 function flash(id) {
