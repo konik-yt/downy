@@ -1,35 +1,15 @@
 // Catching every Chrome download: the probe fallbacks, draftFile's fallback link, importing a file
-// Chrome saved, the two server routes, and background.js run in a VM with a fake chrome object.
+// Chrome saved, and background.js run in a VM with a fake chrome object.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("fs");
-const os = require("os");
 const path = require("path");
-const http = require("http");
-const net = require("net");
 const vm = require("vm");
 const { once } = require("events");
 const { probe, downloadStream, streamDone } = require("../src/main/segmented");
-const { Manager } = require("../src/main/manager");
 const { playlistUrl } = require("../src/main/formats");
-const { tempDir, fileServer } = require("./helpers");
-
-// ------------------------------------------------------- A server with any answer
-
-// handler(req, res) answers each request. Every request lands in `log`.
-async function rawServer(t, handler) {
-  const log = [];
-  const server = http.createServer((req, res) => {
-    log.push({ url: req.url, method: req.method, headers: req.headers });
-    handler(req, res);
-  });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => new Promise((resolve) => {
-    server.closeAllConnections();
-    server.close(resolve);
-  }));
-  return { base: `http://127.0.0.1:${server.address().port}`, log };
-}
+const { tempDir, fileServer, rawServer } = require("./helpers");
+const { manager } = require("./manager-helpers");
 
 // Answers `status` to a Range request and serves `body` to a plain GET, like a server that rejects ranges.
 const rejectsRange = (status, body, headers = {}) => (req, res) => {
@@ -130,17 +110,6 @@ test("downloadStream saves a 0-byte file from a server that answers 416 to a Ran
 
 // ------------------------------------------------------- Manager
 
-function manager(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "downy-catch-"));
-  const values = { downloadDir: path.join(root, "Downy"), connections: 4, maxActive: 3, organize: true };
-  const m = new Manager({ dataDir: path.join(root, "data"), cache: {}, settings: { get: () => values } });
-  t.after(async () => {
-    await m.shutdown();
-    fs.rmSync(root, { recursive: true, force: true });
-  });
-  return { m, root, downloads: path.join(values.downloadDir, "Downloads") };
-}
-
 test("draftFile takes a text/html answer sent as an attachment", async (t) => {
   const { base } = await fileServer(t, {
     "/export": { body: Buffer.from("<html>report</html>"), type: "text/html; charset=utf-8", name: 'attachment; filename="report"' },
@@ -198,16 +167,15 @@ test("draftFile tries fallbackUrl with fallbackCookies when the final link fails
 });
 
 test("draftFile gives the first error when there is no usable fallback", async (t) => {
-  const { base, log } = await fileServer(t, {});
+  const { base, log } = await fileServer(t, { "/gone": { body: Buffer.alloc(1) } }, { deny: () => true });
   const { m } = manager(t);
-  await assert.rejects(m.draftFile({ url: `${base}/gone` }), /404/);
-  await assert.rejects(m.draftFile({ url: `${base}/gone`, fallbackUrl: `${base}/gone` }), /404/);
-  await assert.rejects(m.draftFile({ url: `${base}/gone`, fallbackUrl: "ftp://x/y" }), /404/);
-  assert.equal(log.length, 3, "the same link and a non-http fallback are not tried");
-  // When the fallback fails too, its error is the answer.
-  await assert.rejects(m.draftFile({ url: `${base}/gone`, fallbackUrl: "not a link" }), /404/);
-  await assert.rejects(m.draftFile({ url: `${base}/gone`, fallbackUrl: `${base}/also-gone` }), /404/);
-  assert.equal(log.at(-1).path, "/also-gone");
+  await assert.rejects(m.draftFile({ url: `${base}/gone` }), /403/);
+  await assert.rejects(m.draftFile({ url: `${base}/gone`, fallbackUrl: `${base}/gone` }), /403/);
+  await assert.rejects(m.draftFile({ url: `${base}/gone`, fallbackUrl: "ftp://x/y" }), /403/);
+  await assert.rejects(m.draftFile({ url: `${base}/gone`, fallbackUrl: "not a link" }), /403/);
+  assert.equal(log.length, 4, "the same link and a fallback that is not http are not tried");
+  await assert.rejects(m.draftFile({ url: `${base}/gone`, fallbackUrl: `${base}/also-gone` }), /403/);
+  assert.equal(log.at(-1).path, "/also-gone", "it answers 404, and the first link's 403 is the error");
 });
 
 test("importFile moves Chrome's file into the Downloads folder and records a finished job", async (t) => {
@@ -295,127 +263,10 @@ test("importFile refuses bad paths, missing files, folders and system folders", 
   assert.equal(m.list().length, 0);
 });
 
-// ------------------------------------------------------- server.js routes
-
-const TOKEN = "t".repeat(32);
-const EXT = "chrome-extension://abcdefghijklmnop";
-
-async function freePort() {
-  const s = net.createServer();
-  await new Promise((resolve) => s.listen(0, "127.0.0.1", resolve));
-  const { port } = s.address();
-  await new Promise((resolve) => s.close(resolve));
-  return port;
-}
-
-function post(port, apiPath, body) {
-  return new Promise((resolve, reject) => {
-    const req = http.request({
-      host: "127.0.0.1", port, method: "POST", path: apiPath, agent: false,
-      headers: { Host: `127.0.0.1:${port}`, Origin: EXT, "X-Downy-Token": TOKEN, "Content-Type": "application/json" },
-    }, (res) => {
-      const chunks = [];
-      res.on("data", (d) => chunks.push(d));
-      res.on("end", () => resolve({ status: res.statusCode, json: JSON.parse(Buffer.concat(chunks).toString("utf8") || "null") }));
-    });
-    req.on("error", reject);
-    req.end(JSON.stringify(body));
-  });
-}
-
-let serverModule;
-test.before(async () => {
-  process.env.DOWNY_PORT = String(await freePort());
-  serverModule = require("../src/main/server");
-});
-
-async function startServer(t, { showOnStart = true, importFails = false } = {}) {
-  const calls = [];
-  const deps = {
-    token: TOKEN,
-    extensionVersion: "1.0.0",
-    settings: { get: () => ({ confirm: false, showOnStart, warnDuplicates: false, downloadDir: "D:\\Downy" }) },
-    tools: { status: () => ({}) },
-    cache: {},
-    manager: {
-      list: () => [],
-      addFile: async (spec) => (calls.push(["addFile", spec]), { id: "file" }),
-      importFile: async (spec) => {
-        calls.push(["importFile", spec]);
-        if (importFails) throw new Error("The downloaded file is no longer on disk");
-        return { id: "imported", status: "done" };
-      },
-    },
-    prompts: {},
-    actions: { show: (id) => calls.push(["show", id]), extensionSeen: () => {} },
-  };
-  const running = await serverModule.startServer(deps);
-  t.after(() => new Promise((resolve) => {
-    running.closeAllConnections();
-    running.close(resolve);
-  }));
-  return { port: serverModule.PORT, calls };
-}
-
-test("/api/file passes fallbackUrl, fallbackCookies and acceptLanguage on as text", async (t) => {
-  const { port, calls } = await startServer(t);
-  const res = await post(port, "/api/file", {
-    url: "https://cdn.example/f.zip", filename: "f.zip", cookies: "a=1", userAgent: "UA", mime: "application/zip",
-    fallbackUrl: "https://site.example/get?id=1", fallbackCookies: "b=2", acceptLanguage: "en-US,en",
-  });
-  assert.equal(res.status, 200);
-  assert.deepEqual(res.json, { id: "file" });
-  assert.deepEqual(calls.find((c) => c[0] === "addFile")[1], {
-    url: "https://cdn.example/f.zip", filename: "f.zip", referrer: "", cookies: "a=1", userAgent: "UA", mime: "application/zip",
-    fallbackUrl: "https://site.example/get?id=1", fallbackCookies: "b=2", acceptLanguage: "en-US,en",
-  });
-  assert.deepEqual(calls.find((c) => c[0] === "show"), ["show", "file"]);
-});
-
-test("/api/file leaves the optional fields out when the extension sends none", async (t) => {
-  const { port, calls } = await startServer(t);
-  await post(port, "/api/file", { url: "https://x.example/a.bin", fallbackUrl: "", acceptLanguage: "" });
-  const spec = calls.find((c) => c[0] === "addFile")[1];
-  assert.deepEqual(Object.keys(spec).sort(), ["cookies", "filename", "mime", "referrer", "url", "userAgent"]);
-});
-
-test("/api/import hands the file to the manager and shows it", async (t) => {
-  const { port, calls } = await startServer(t);
-  const res = await post(port, "/api/import", { filepath: "C:\\Users\\me\\Downloads\\a.png", url: "blob:x", filename: 7, mime: "image/png" });
-  assert.equal(res.status, 200);
-  assert.deepEqual(res.json, { id: "imported", status: "done" });
-  assert.deepEqual(calls, [
-    ["importFile", { filepath: "C:\\Users\\me\\Downloads\\a.png", url: "blob:x", filename: "7", mime: "image/png" }],
-    ["show", "imported"],
-  ]);
-});
-
-test("/api/import fills missing fields with empty text, and does not show the window when asked not to", async (t) => {
-  const { port, calls } = await startServer(t, { showOnStart: false });
-  await post(port, "/api/import", {});
-  assert.deepEqual(calls, [["importFile", { filepath: "", url: "", filename: "", mime: "" }]]);
-});
-
-test("/api/import answers an error when the manager refuses the file", async (t) => {
-  const { port, calls } = await startServer(t, { importFails: true });
-  const res = await post(port, "/api/import", { filepath: "C:\\gone.bin" });
-  assert.equal(res.status, 400);
-  assert.match(res.json.error, /no longer on disk/);
-  assert.equal(calls.some((c) => c[0] === "show"), false);
-});
-
 // ------------------------------------------------------- extension/background.js
 
 const SOURCE = fs.readFileSync(path.join(__dirname, "..", "..", "extension", "background.js"), "utf8");
 const BASE = /const BASE = "([^"]+)"/.exec(SOURCE)[1];
-
-test("background.js has no size cutoff and watches download changes", () => {
-  assert.doesNotMatch(SOURCE, /\bSMALL\b/);
-  assert.doesNotMatch(SOURCE, /totalBytes/);
-  assert.doesNotMatch(SOURCE, /1024 \* 1024/);
-  assert.match(SOURCE, /chrome\.downloads\.onChanged\.addListener/);
-  assert.match(SOURCE, /chrome\.storage\.onChanged\.addListener/);
-});
 
 // Runs background.js with a fake chrome. `downy(path, body)` answers each call to the app:
 // return data for a 200, { status, error } for an error, or "offline" to fail the fetch.
