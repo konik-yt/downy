@@ -129,7 +129,7 @@
       this.pollTimer = null;
       this.missing = 0;
       this.doneId = null;
-      this.doneTimer = null;
+      this.idleTimer = null; // puts the button back to idle after a result was shown
     }
 
     onMainClick() {
@@ -142,7 +142,6 @@
     }
 
     clearDone() {
-      clearTimeout(this.doneTimer);
       this.doneId = null;
       this.setIdle();
       this.updateVisibility();
@@ -158,7 +157,6 @@
         this.loading = null;
         this.activeId = null;
         clearTimeout(this.pollTimer);
-        clearTimeout(this.doneTimer);
         this.doneId = null;
         this.setIdle();
         this.closeMenu();
@@ -188,6 +186,7 @@
     }
 
     setIdle() {
+      clearTimeout(this.idleTimer);
       this.text.textContent = "Download this video";
       this.fill.style.width = "0";
     }
@@ -277,6 +276,8 @@
 
     async start(option) {
       this.closeMenu();
+      clearTimeout(this.idleTimer);
+      this.doneId = null;
       this.text.textContent = "Starting…";
       const vid = this.video.id;
       const res = await send({ type: "download", url: this.video.url, option: option.id });
@@ -285,7 +286,7 @@
         this.text.textContent = "Download failed";
         this.menu.replaceChildren(el("div", "note bad", res?.error || "Unknown error"));
         this.menu.classList.add("open");
-        setTimeout(() => this.setIdle(), 4000);
+        this.idleTimer = setTimeout(() => this.setIdle(), 4000);
         return;
       }
       let id = res.data.id;
@@ -355,11 +356,11 @@
         this.text.textContent = d.status === "done" ? "Saved. Show file" : d.status === "cancelled" ? "Cancelled" : "Download failed";
         if (d.status === "done") {
           this.doneId = d.id;
-          this.doneTimer = setTimeout(() => this.clearDone(), 8000);
+          this.idleTimer = setTimeout(() => this.clearDone(), 8000);
         } else if (d.status === "error") {
           this.menu.replaceChildren(el("div", "note bad", d.error || "Download failed"));
           this.menu.classList.add("open");
-          setTimeout(() => this.setIdle(), 4000);
+          this.idleTimer = setTimeout(() => this.setIdle(), 4000);
         }
         this.updateVisibility();
         return;
