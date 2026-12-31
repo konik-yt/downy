@@ -355,6 +355,11 @@ class InfoCache {
     const given = Array.isArray(sent) && sent.length > 0 && !isYoutubeUrl(url);
     if (!given && !kept) return undefined;
     clearTimeout(kept?.timer);
+    // An empty list comes from a tab without cookies, such as an incognito one, so older ones must not be used for it.
+    if (!given && Array.isArray(sent)) {
+      this.cookies.delete(url);
+      return undefined;
+    }
     const list = given ? sent : kept.list;
     const used = !given || !!kept?.used;
     const timer = setTimeout(() => this.cookies.delete(url), used ? COOKIE_KEEP : TTL);

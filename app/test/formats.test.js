@@ -198,6 +198,20 @@ test("InfoCache keeps sourceAddress entries separate from the plain URL entry", 
   ]);
 });
 
+test("a page sent with an empty cookie list drops the cookies kept for it", async (t) => {
+  const cache = new InfoCache(tempDir(t));
+  const sent = [];
+  cache.extract = async (_url, cookies) => {
+    sent.push(cookies);
+    return { id: "x" };
+  };
+  const url = "https://a.example/v";
+  await cache.get(url, { cookies: [{ name: "sid", value: "secret", domain: "a.example" }] });
+  await cache.get(url, { fresh: true, cookies: [] }); // an incognito tab, or the user signed out
+  await cache.get(url, { fresh: true });
+  assert.deepEqual(sent.slice(1), [undefined, undefined]);
+});
+
 test("page cookies are forgotten after an hour, or a day after a download last used them", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const cache = new InfoCache(tempDir(t));
