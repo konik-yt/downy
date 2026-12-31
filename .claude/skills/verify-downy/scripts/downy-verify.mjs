@@ -547,7 +547,9 @@ async function serve(dir) {
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const port = server.address().port;
   fs.writeFileSync(path.join(dir, "evidence", "served.json"), JSON.stringify({ base: `http://127.0.0.1:${port}`, files: manifest }, null, 2));
-  fs.writeFileSync(path.join(dir, "server.port"), String(port));
+  const portFile = path.join(dir, "server.port");
+  fs.writeFileSync(portFile + ".tmp", String(port));
+  fs.renameSync(portFile + ".tmp", portFile); // launch reads it as soon as it exists
 }
 
 // ------------------------------------------------------------------ launch / doctor / cleanup
