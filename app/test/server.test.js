@@ -63,6 +63,9 @@ async function start(t, overrides = {}) {
     },
     manager: {
       list: () => [{ id: "a" }],
+      listRecent: (limit) => [{ id: "a" }].slice(0, limit),
+      get: (id) => (id === "a" ? { id } : undefined),
+      _publicCached: (j) => j,
       add: async (url, option) => (calls.push(["manager.add", url, option]), { id: "new" }),
       addFile: async (spec) => (calls.push(["manager.addFile", spec]), { id: "file" }),
       draftFile: async (spec) => (calls.push(["manager.draftFile", spec]), { filename: "a.zip", expected: 10 }),
@@ -410,7 +413,7 @@ test("/api/cli/remove removes a stopped download and refuses unknown and running
       jobs,
       runtime: new Map([["busy1", {}]]),
       get: (id) => jobs.get(id),
-      public: (j) => ({ id: j.id, status: j.status }),
+      _publicCached: (j) => ({ id: j.id, status: j.status }),
       remove: (id) => jobs.delete(id),
     },
   });
@@ -509,7 +512,7 @@ test("/api/cli/pause, /api/cli/resume, and /api/cli/cancel handle single and all
       runtime,
       get: (id) => jobs.get(id),
       list: () => [...jobs.values()],
-      public: (j) => ({ id: j.id, status: j.status }),
+      _publicCached: (j) => ({ id: j.id, status: j.status }),
       pause: (id) => {
         const j = jobs.get(id);
         if (j?.status === "downloading") runtime.get(id)?.finish("paused");

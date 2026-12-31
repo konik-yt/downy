@@ -23,12 +23,6 @@ const waitRuntime = (rt, ms = 5000) => {
   ]).finally(() => clearTimeout(timer));
 };
 
-const publicJob = (manager, j) => {
-  if (typeof manager._publicCached === "function") return manager._publicCached(j);
-  if (typeof manager.public === "function") return manager.public(j);
-  return j;
-};
-
 function startServer({ manager, cache, settings, tools, prompts, actions, token, extensionVersion }) {
   // Checking Host blocks DNS rebinding, and checking Origin blocks other websites.
   // A request with no Origin must be a GET or carry X-Downy-Token (CLI). Every /api/ call also checks the token.
@@ -90,6 +84,8 @@ function startServer({ manager, cache, settings, tools, prompts, actions, token,
     req.on("error", () => done(null));
   });
 
+  const notFound = (req, res, id) => send(req, res, 404, { error: `Download not found: ${id}`, code: "NOT_FOUND" });
+
   const server = http.createServer(async (req, res) => {
     if (!allowed(req)) {
       res.writeHead(403);
@@ -141,20 +137,13 @@ function startServer({ manager, cache, settings, tools, prompts, actions, token,
         if (pathname === "/api/downloads") {
           const wantId = url.searchParams.get("id");
           if (wantId) {
-            let row = null;
-            if (typeof manager.get === "function") {
-              const j = manager.get(wantId);
-              if (j) row = publicJob(manager, j);
-            } else {
-              row = manager.list().find((d) => d.id === wantId) || null;
-            }
-            return send(req, res, 200, { downloads: row ? [row] : [] });
+            const j = manager.get(wantId);
+            return send(req, res, 200, { downloads: j ? [manager._publicCached(j)] : [] });
           }
           const limParam = url.searchParams.get("limit");
           if (limParam !== null) {
             const limit = Math.max(0, Math.min(1000, Math.floor(Number(limParam) || 0)));
-            const rows = typeof manager.listRecent === "function" ? manager.listRecent(limit) : manager.list().slice(0, limit);
-            return send(req, res, 200, { downloads: rows });
+            return send(req, res, 200, { downloads: manager.listRecent(limit) });
           }
           return send(req, res, 200, { downloads: manager.list() });
         }
@@ -218,52 +207,46 @@ function startServer({ manager, cache, settings, tools, prompts, actions, token,
         }
         case "/api/cli/pause": {
           if (data.all === true) {
-            const jobs = manager.jobs instanceof Map ? [...manager.jobs.values()] : manager.list();
-            const targets = jobs.filter((j) => j.status === "queued" || j.status === "downloading");
-            const rts = targets.map((j) => manager.runtime?.get(j.id)).filter(Boolean);
+            const targets = [...manager.jobs.values()].filter((j) => j.status === "queued" || j.status === "downloading");
+            const rts = targets.map((j) => manager.runtime.get(j.id)).filter(Boolean);
             manager.pauseAll();
             await Promise.all(rts.map((rt) => waitRuntime(rt)));
             return send(req, res, 200, { ok: true, action: "pause", all: true, count: targets.length });
           }
-          const j = id.trim() ? manager.get(id) : null;
-          if (!j) return send(req, res, 404, { error: `Download not found: ${id}`, code: "NOT_FOUND" });
-          const rt = manager.runtime?.get(id);
+          const j = manager.get(id);
+          if (!j) return notFound(req, res, id);
+          const rt = manager.runtime.get(id);
           manager.pause(id);
           await waitRuntime(rt);
-          const updated = manager.get(id) || j;
-          return send(req, res, 200, publicJob(manager, updated));
+          return send(req, res, 200, manager._publicCached(j));
         }
         case "/api/cli/resume": {
           if (data.all === true) {
-            const count = manager.jobs instanceof Map
-              ? [...manager.jobs.values()].filter((j) => j.status === "paused").length
-              : manager.list().filter((d) => d.status === "paused").length;
+            const count = [...manager.jobs.values()].filter((j) => j.status === "paused").length;
             manager.resumeAll();
             return send(req, res, 200, { ok: true, action: "resume", all: true, count });
           }
-          const j = id.trim() ? manager.get(id) : null;
-          if (!j) return send(req, res, 404, { error: `Download not found: ${id}`, code: "NOT_FOUND" });
+          const j = manager.get(id);
+          if (!j) return notFound(req, res, id);
           manager.resume(id);
-          const updated = manager.get(id) || j;
-          return send(req, res, 200, publicJob(manager, updated));
+          return send(req, res, 200, manager._publicCached(j));
         }
         case "/api/cli/cancel": {
-          const j = id.trim() ? manager.get(id) : null;
-          if (!j) return send(req, res, 404, { error: `Download not found: ${id}`, code: "NOT_FOUND" });
-          const rt = manager.runtime?.get(id);
+          const j = manager.get(id);
+          if (!j) return notFound(req, res, id);
+          const rt = manager.runtime.get(id);
           manager.cancel(id);
           await waitRuntime(rt);
-          const updated = manager.get(id) || j;
-          return send(req, res, 200, publicJob(manager, updated));
+          return send(req, res, 200, manager._publicCached(j));
         }
         case "/api/cli/remove": {
-          const j = id.trim() ? manager.get(id) : null;
-          if (!j) return send(req, res, 404, { error: `Download not found: ${id}`, code: "NOT_FOUND" });
+          const j = manager.get(id);
+          if (!j) return notFound(req, res, id);
           // manager.remove skips a running download without saying so.
-          if (manager.runtime?.has(id)) {
+          if (manager.runtime.has(id)) {
             return send(req, res, 409, { error: `Download ${id} is still running. Cancel it first.`, code: "DOWNLOAD_ACTIVE" });
           }
-          const removed = publicJob(manager, j);
+          const removed = manager._publicCached(j);
           manager.remove(id);
           return send(req, res, 200, removed);
         }
