@@ -76,9 +76,9 @@ test("createClient auto-starts Downy in tray, strips ELECTRON_RUN_AS_NODE, and r
 
   const mockServer = http.createServer((req, res) => {
     receivedToken = req.headers["x-downy-token"] || null;
-    if (req.url === "/api/status" && receivedToken === freshToken) {
+    if (receivedToken === freshToken) {
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: true, version: 2, app: true }));
+      res.end(JSON.stringify(req.url === "/api/status" ? { ok: true, version: 2, app: true } : { downloads: [] }));
       return;
     }
     res.writeHead(401, { "Content-Type": "application/json" });
@@ -119,8 +119,7 @@ test("createClient auto-starts Downy in tray, strips ELECTRON_RUN_AS_NODE, and r
     },
   });
 
-  const status = await client.appStatus();
-  assert.equal(status.ok, true);
+  assert.deepEqual(await client.list(), []);
   assert.ok(spawnCall, "Expected spawnFn to be invoked");
   assert.ok(spawnCall.args.includes("--tray"), `Expected --tray in args: ${spawnCall.args.join(" ")}`);
   assert.equal("ELECTRON_RUN_AS_NODE" in spawnCall.options.env, false);

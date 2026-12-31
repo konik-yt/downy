@@ -24,11 +24,8 @@ function resolvePort(overridePort, env = process.env) {
     : undefined;
   const raw = overridePort ?? envPort ?? DEFAULT_PORT;
   const text = String(raw).trim();
-  if (!/^\d+$/.test(text)) {
-    throw new CliError(`Invalid port: ${raw}`, { code: "INVALID_OPTION", exitCode: EXIT.USAGE });
-  }
   const port = Number(text);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+  if (!/^\d+$/.test(text) || port < 1 || port > 65535) {
     throw new CliError(`Invalid port: ${raw}`, { code: "INVALID_OPTION", exitCode: EXIT.USAGE });
   }
   return port;
@@ -50,7 +47,7 @@ function readToken(userDataDir) {
   return "";
 }
 
-function findAppLauncher({ env = process.env, baseDir = __dirname } = {}) {
+function findAppLauncher(env) {
   if (env.DOWNY_APP) {
     if (!fs.existsSync(env.DOWNY_APP)) {
       throw new CliError(`Downy is not running and DOWNY_APP points to a file that does not exist: ${env.DOWNY_APP}`, {
@@ -61,17 +58,12 @@ function findAppLauncher({ env = process.env, baseDir = __dirname } = {}) {
     return { command: env.DOWNY_APP, args: ["--tray"] };
   }
 
-  const packagedCandidates = [
-    path.resolve(baseDir, "..", "..", "Downy.exe"),
-    path.resolve(baseDir, "..", "..", "..", "Downy.exe"),
-  ];
-  for (const candidate of packagedCandidates) {
-    if (fs.existsSync(candidate)) {
-      return { command: candidate, args: ["--tray"] };
-    }
+  const appDir = path.resolve(__dirname, "..", "..");
+  const packaged = path.join(appDir, "Downy.exe");
+  if (fs.existsSync(packaged)) {
+    return { command: packaged, args: ["--tray"] };
   }
 
-  const appDir = path.resolve(baseDir, "..", "..");
   let electronBin;
   if (process.platform === "win32") {
     electronBin = path.join(appDir, "node_modules", "electron", "dist", "electron.exe");
@@ -88,7 +80,6 @@ function findAppLauncher({ env = process.env, baseDir = __dirname } = {}) {
     const installCandidates = [];
     if (env.LOCALAPPDATA) {
       installCandidates.push(path.join(env.LOCALAPPDATA, "Programs", "Downy", "Downy.exe"));
-      installCandidates.push(path.join(env.LOCALAPPDATA, "Programs", "downy", "Downy.exe"));
     }
     if (env.PROGRAMFILES) {
       installCandidates.push(path.join(env.PROGRAMFILES, "Downy", "Downy.exe"));
@@ -113,20 +104,19 @@ function normalizeDownload(raw) {
     title: String(raw.title || ""),
     filename: String(
       raw.filename
-      || (raw.filepath ? path.basename(raw.filepath) : "")
       || (raw.targetPath ? path.basename(raw.targetPath) : "")
       || raw.title
       || "",
     ),
-    state: String(raw.status || raw.state || ""),
-    bytesDone: Number(raw.downloaded ?? raw.bytesDone ?? 0) || 0,
-    bytesTotal: Number(raw.expected ?? raw.bytesTotal ?? 0) || 0,
+    state: String(raw.status || ""),
+    bytesDone: Number(raw.downloaded ?? 0) || 0,
+    bytesTotal: Number(raw.expected ?? 0) || 0,
     progress: Number(raw.progress ?? 0) || 0,
     speed: Number(raw.speed ?? 0) || 0,
     eta: raw.eta === null || raw.eta === undefined || !Number.isFinite(Number(raw.eta)) ? null : Number(raw.eta),
     path: raw.filepath || raw.targetPath || null,
-    targetPath: raw.targetPath || raw.filepath || null,
-    dir: String(raw.dir || raw.folder || ""),
+    targetPath: raw.targetPath || null,
+    dir: String(raw.dir || ""),
     connections: Number(raw.connections ?? 0) || 0,
     maxConnections: raw.maxConnections ?? null,
     limit: Number(raw.limit ?? 0) || 0,
@@ -141,15 +131,7 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function resolveTargetBody(target) {
-  if (target === "all" || (target && typeof target === "object" && target.all)) {
-    return { all: true };
-  }
-  const id = target && typeof target === "object" ? target.id : target;
-  return { id: String(id || "") };
-}
-
-function mapExitCode(status, apiCode) {
+function mapExitCode(apiCode) {
   if (apiCode === "NOT_FOUND") return EXIT.NOT_FOUND;
   if (apiCode === "BAD_URL") return EXIT.BAD_URL;
   if (apiCode === "INVALID_OPTION") return EXIT.USAGE;
@@ -162,10 +144,8 @@ function createClient({
   userDataDir,
   noStart = false,
   env = process.env,
-  baseDir = __dirname,
   startTimeoutMs,
   pollMs = 200,
-  requestTimeoutMs = 30000,
   spawnFn = childProcess.spawn,
 } = {}) {
   const resolvedPort = resolvePort(port, env);
@@ -181,13 +161,6 @@ function createClient({
 
   function httpRequest(method, urlPath, body, { token, timeoutMs }) {
     return new Promise((resolve, reject) => {
-      let settled = false;
-      const done = (fn, value) => {
-        if (settled) return;
-        settled = true;
-        fn(value);
-      };
-
       const payload = body !== undefined ? Buffer.from(JSON.stringify(body), "utf8") : null;
       const headers = {
         Host: `127.0.0.1:${resolvedPort}`,
@@ -213,7 +186,7 @@ function createClient({
           res.on("error", (err) => {
             err.unreachable = true;
             err.reusedSocket = Boolean(req.reusedSocket);
-            done(reject, err);
+            reject(err);
           });
           res.on("end", () => {
             const text = Buffer.concat(chunks).toString("utf8");
@@ -227,21 +200,19 @@ function createClient({
             } else {
               json = {};
             }
-            done(resolve, { status: res.statusCode || 0, json });
+            resolve({ status: res.statusCode || 0, json });
           });
         },
       );
 
       req.setTimeout(timeoutMs, () => {
-        const err = new Error(`Request timed out after ${timeoutMs}ms`);
-        err.unreachable = true;
-        req.destroy(err);
+        req.destroy(new Error(`Request timed out after ${timeoutMs}ms`));
       });
 
       req.on("error", (err) => {
         err.unreachable = true;
         err.reusedSocket = Boolean(req.reusedSocket);
-        done(reject, err);
+        reject(err);
       });
 
       if (payload) req.write(payload);
@@ -249,7 +220,7 @@ function createClient({
     });
   }
 
-  async function call(method, urlPath, body, { retryAuth = true, retryReset = true, timeoutMs = requestTimeoutMs, forceTokenRead = false } = {}) {
+  async function call(method, urlPath, body, { retryAuth = true, retryReset = true, timeoutMs = 30000, forceTokenRead = false } = {}) {
     if (forceTokenRead || !cachedToken) {
       cachedToken = readToken(resolvedDataDir);
     }
@@ -297,7 +268,7 @@ function createClient({
       const message = (res.json && res.json.error) || `Downy API error (${res.status})`;
       throw new CliError(message, {
         code: apiCode || "API_ERROR",
-        exitCode: mapExitCode(res.status, apiCode),
+        exitCode: mapExitCode(apiCode),
       });
     }
 
@@ -326,7 +297,7 @@ function createClient({
       if (err.code !== "APP_UNREACHABLE" || answeredErrors.has(err) || noAutostart) throw err;
     }
 
-    const launcher = findAppLauncher({ env, baseDir });
+    const launcher = findAppLauncher(env);
     if (!launcher) {
       throw new CliError(
         "Downy is not running and the Downy executable could not be found. Start Downy or set DOWNY_APP.",
@@ -393,12 +364,6 @@ function createClient({
     return readyPromise;
   }
 
-  async function appStatus() {
-    const res = await ensureRunning();
-    readyPromise = Promise.resolve(res);
-    return res;
-  }
-
   async function list({ limit } = {}) {
     await ensureOnce();
     const urlPath = limit !== undefined && limit !== null
@@ -419,33 +384,14 @@ function createClient({
 
   async function add({ url, dir, name, connections, limit } = {}) {
     await ensureOnce();
-    const body = { url };
-    if (dir !== undefined) body.dir = dir;
-    if (name !== undefined) body.name = name;
-    if (connections !== undefined) body.connections = connections;
-    if (limit !== undefined) body.limit = limit;
-    const res = await call("POST", "/api/cli/add", body);
+    const res = await call("POST", "/api/cli/add", { url, dir, name, connections, limit });
     return normalizeDownload(res);
   }
 
-  async function pause(target) {
+  async function pauseOrResume(action, { all, id }) {
     await ensureOnce();
-    const body = resolveTargetBody(target);
-    const res = await call("POST", "/api/cli/pause", body);
-    if (body.all) {
-      return { ok: true, action: "pause", all: true, count: Number(res.count || 0) };
-    }
-    return normalizeDownload(res);
-  }
-
-  async function resume(target) {
-    await ensureOnce();
-    const body = resolveTargetBody(target);
-    const res = await call("POST", "/api/cli/resume", body);
-    if (body.all) {
-      return { ok: true, action: "resume", all: true, count: Number(res.count || 0) };
-    }
-    return normalizeDownload(res);
+    const res = await call("POST", `/api/cli/${action}`, all ? { all: true } : { id });
+    return all ? { ok: true, action, all: true, count: Number(res.count || 0) } : normalizeDownload(res);
   }
 
   async function cancel(id) {
@@ -508,15 +454,11 @@ function createClient({
   }
 
   return {
-    port: resolvedPort,
-    userDataDir: resolvedDataDir,
-    ensureRunning,
-    appStatus,
     list,
     get,
     add,
-    pause,
-    resume,
+    pause: (target) => pauseOrResume("pause", target),
+    resume: (target) => pauseOrResume("resume", target),
     cancel,
     remove,
     clear,
@@ -525,12 +467,4 @@ function createClient({
   };
 }
 
-module.exports = {
-  DEFAULT_PORT,
-  resolveUserDataDir,
-  resolvePort,
-  readToken,
-  findAppLauncher,
-  normalizeDownload,
-  createClient,
-};
+module.exports = { resolvePort, createClient };
