@@ -599,10 +599,11 @@ if (!app.requestSingleInstanceLock()) {
   handle("batch:cancel", (id) => manager.cancelBatch(String(id)));
   handle("batch:dismiss", (id) => manager.dismissBatch(String(id)));
   handle("clear", (scope) => manager.clearFinished(scope));
-  handle("open-file", (id) => {
+  handle("open-file", async (id) => {
     const j = manager.get(id);
     if (!j?.filepath || !fs.existsSync(j.filepath)) throw new Error("The file was moved or deleted.");
-    return shell.openPath(j.filepath);
+    const error = await shell.openPath(j.filepath); // the reason as text, or "" when it opened
+    if (error) throw new Error(`Windows could not open the file. ${error}`);
   });
   handle("reveal", (id) => reveal(id));
   handle("open-folder", (folder) => openFolder(folder));
