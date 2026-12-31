@@ -19,7 +19,7 @@ const state = {
   secs: new Map(), // list sections by id
   speed: 0, // smoothed total download speed in bytes per second
   refocus: null, // the element to focus again after a keyboard move
-  run: null, // { ids, started, result }: the files that ran since the line was last empty
+  run: null, // { ids, over }: the files that ran since the line was last empty
   batchList: [], // batches built from the downloads, newest first
   batchById: new Map(), // batch id -> batch object
   batchPos: new Map(), // download id -> { k, n, next }: its place in its batch
@@ -63,14 +63,7 @@ function sizeOf(a, b) {
   return ux === uy ? `${x} of ${y} ${uy}` : `${x} ${ux} of ${y} ${uy}`;
 }
 
-function eta(s) {
-  if (s == null || !isFinite(s)) return "";
-  s = Math.round(s);
-  if (s < 60) return `${s} s left`;
-  const m = Math.round(s / 60); // round once, so 59.6 min becomes 1 h, not 60 min
-  if (m < 60) return `${m} min left`;
-  return `${Math.floor(m / 60)} h ${m % 60} min left`;
-}
+const eta = (s) => (s == null || !isFinite(s) ? "" : `${span(s)} left`);
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -737,7 +730,7 @@ function estimate(snap) {
 function span(s) {
   s = Math.round(s);
   if (s < 60) return `${Math.max(1, s)} s`;
-  const m = Math.round(s / 60);
+  const m = Math.round(s / 60); // round once, so 59.6 min becomes 1 h, not 60 min
   return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
 }
 
@@ -771,9 +764,9 @@ function renderStatus(view, est, snap) {
   const paused = snap.paused;
   const scheduled = snap.scheduled;
   if (live.length || waiting.length) {
-    if (!state.run || state.run.result) state.run = { ids: new Set(), started: Date.now(), result: null };
+    if (!state.run || state.run.over) state.run = { ids: new Set(), over: false };
     for (const d of [...live, ...waiting]) state.run.ids.add(d.id);
-  } else if (state.run && !state.run.result) state.run.result = runResult(state.run);
+  } else if (state.run && !state.run.over) state.run.over = isOver(state.run);
 
   const box = $("status");
   box.hidden = view !== "busy";
@@ -840,14 +833,10 @@ function renderStatus(view, est, snap) {
   $("legendRight").textContent = files(bar.length);
 }
 
-// How a run ended. A run the user paused or cancelled has nothing to report.
-function runResult(run) {
+// A run the user paused goes on when it resumes, so it is not over yet. Neither is one with nothing saved or failed.
+function isOver(run) {
   const list = state.downloads.filter((d) => run.ids.has(d.id));
-  if (list.some((d) => d.status === "paused")) return null;
-  const done = list.filter((d) => d.status === "done");
-  const failed = list.filter((d) => d.status === "error").length;
-  if (!done.length && !failed) return null;
-  return { saved: done.length, failed };
+  return !list.some((d) => d.status === "paused") && list.some((d) => d.status === "done" || d.status === "error");
 }
 
 // A pixel bar with one block per file, each as wide as its file is big. A running
