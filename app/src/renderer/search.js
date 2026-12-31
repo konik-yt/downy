@@ -24,9 +24,7 @@ window.findTerms = (text, terms) => {
   if (lower.length !== text.length) return [];
   let ranges = null;
   for (let i = 0; i < terms.length; i++) {
-    const raw = terms[i];
-    if (!raw) continue;
-    const needle = typeof raw === "string" ? raw.toLocaleLowerCase() : String(raw).toLocaleLowerCase();
+    const needle = String(terms[i] || "").toLocaleLowerCase();
     if (!needle) continue;
     let idx = lower.indexOf(needle, 0);
     if (idx < 0) continue;
@@ -52,24 +50,4 @@ window.findTerms = (text, terms) => {
     }
   }
   return merged;
-};
-
-window.matchFields = (fields, terms) => {
-  if (!terms || !terms.length) return true;
-  if (!fields.length) return false;
-  const hay = new Array(fields.length);
-  for (let i = 0; i < fields.length; i++) hay[i] = String(fields[i] || "").toLocaleLowerCase();
-  for (let t = 0; t < terms.length; t++) {
-    const needle = String(terms[t] || "").toLocaleLowerCase();
-    if (!needle) continue;
-    let ok = false;
-    for (let i = 0; i < hay.length; i++) {
-      if (hay[i].includes(needle)) {
-        ok = true;
-        break;
-      }
-    }
-    if (!ok) return false;
-  }
-  return true;
 };

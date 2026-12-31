@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 
 globalThis.window = {};
 require("../src/renderer/search.js");
-const { parseQuery, siteOf, findTerms, matchFields } = globalThis.window;
+const { parseQuery, siteOf, findTerms } = globalThis.window;
 
 test("parseQuery lowercases, splits whitespace, and drops empty and duplicate terms", () => {
   assert.deepEqual(parseQuery(""), []);
@@ -30,12 +30,4 @@ test("findTerms finds all case-insensitive occurrences and merges overlapping or
   assert.deepEqual(findTerms("aaaa", ["aa"]), [[0, 4]]);
   assert.deepEqual(findTerms("hello world", ["xyz"]), []);
   assert.deepEqual(findTerms("\u0130stanbul", ["stan"]), []);
-});
-
-test("matchFields requires every term across any field", () => {
-  const fields = ["My Cool Video", "cool_video.mp4", "youtube.com", "YouTube / 1080p", "YouTube 1080p"];
-  assert.equal(matchFields(fields, []), true);
-  assert.equal(matchFields(fields, ["cool", "youtube", "1080p", ".mp4"]), true);
-  assert.equal(matchFields(fields, ["cool", "missing"]), false);
-  assert.equal(matchFields([], ["cool"]), false);
 });

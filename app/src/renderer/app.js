@@ -243,7 +243,7 @@ function fieldsOf(d) {
 }
 
 const searching = () => state.tab !== "downloads" && state.terms.length > 0;
-// fieldsOf and parseQuery both give lower case already, so this is matchFields without folding every field again.
+// fieldsOf and parseQuery both give lower case already.
 const found = (d) => {
   const fields = fieldsOf(d);
   return state.terms.every((t) => fields.some((f) => f.includes(t)));
