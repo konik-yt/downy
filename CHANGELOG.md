@@ -10,6 +10,7 @@ What changed for people who use Downy. The Release workflow copies the section f
 - `downy completion powershell` prints a script that completes `downy` commands and their options when you press Tab in PowerShell. [docs/agents.md](docs/agents.md#tab-completion-in-powershell) has the setup.
 - Finished downloads have a Verify checksum button. Paste the SHA-256 from the download page and Downy says whether the file matches.
 - Downy checks the free disk space before a download starts. A file that doesn't fit fails right away with a message that names the drive, the space the file needs and the space that is free. The same message shows when the disk fills up during a download, and Retry goes on from there once you have freed some space.
+- Downloads wait for the connection instead of failing when the internet drops. Active downloads show "Waiting for connection", keep their saved progress, hold the rest of the queue, and continue on their own when the connection returns. You can still pause, cancel or remove a waiting download, and the wait survives an app restart.
 
 ### Fixed
 
