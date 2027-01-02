@@ -515,6 +515,93 @@ test("cleanup removes leftover cover and chapter temp files only inside partsDir
   assert.equal(fs.existsSync(outside), true);
 });
 
+test("sweepParts protects cover, chapters and subtitle temp files for unfinished jobs and sweeps leftovers", (t) => {
+  const { m, root } = setup(t, () => ({}));
+  const parts = m.partsDir();
+  const put = (name) => {
+    const file = path.join(parts, name);
+    fs.writeFileSync(file, "temp");
+    return file;
+  };
+
+  // Unfinished jobs across active/waiting/paused/error states keep their temp files.
+  m.jobs.set("run1", { id: "run1", status: "merging", mode: "segmented", kind: "video", streams: [] });
+  m.jobs.set("run2", { id: "run2", status: "downloading", mode: "ytdlp", kind: "mp3", title: "Track", streams: [] });
+  m.jobs.set("err1", { id: "err1", status: "error", mode: "segmented", kind: "video", streams: [] });
+  const keep = [
+    put("run1.cover.jpg"),
+    put("run1.chapters.ffmeta"),
+    put("run1.sub.0.srt"),
+    put("run2.cover.webp"),
+    put("run2.chapters.ffmeta"),
+    put("run2.sub.0.in.vtt"),
+    put("err1.cover.png"),
+  ];
+
+  // Finished, cancelled, removed and unrelated temp files are swept.
+  m.jobs.set("done1", { id: "done1", status: "done", mode: "segmented", kind: "mp3", streams: [] });
+  m.jobs.set("can1", { id: "can1", status: "cancelled", mode: "segmented", kind: "video", streams: [] });
+  const drop = [
+    put("done1.cover.jpg"),
+    put("done1.chapters.ffmeta"),
+    put("done1.sub.0.srt"),
+    put("can1.cover.jpg"),
+    put("can1.chapters.ffmeta"),
+    put("can1.sub.0.srt"),
+    put("gone1.cover.jpg"),
+    put("gone1.chapters.ffmeta"),
+    put("gone1.sub.0.srt"),
+    put("stale.tmp"),
+    put("run1.other.tmp"),
+  ];
+
+  // tagYtdlp temp file written beside the download is outside partsDir and untouched.
+  const dlDir = path.join(root, "dl");
+  fs.mkdirSync(dlDir, { recursive: true });
+  const tagTmp = path.join(dlDir, ".run2.tagtmp.mp3");
+  fs.writeFileSync(tagTmp, "remux");
+
+  m.sweepParts();
+
+  for (const f of keep) assert.equal(fs.existsSync(f), true, `expected kept: ${path.basename(f)}`);
+  for (const f of drop) assert.equal(fs.existsSync(f), false, `expected swept: ${path.basename(f)}`);
+  assert.equal(fs.existsSync(tagTmp), true, "tagtmp beside download is untouched");
+});
+
+test("sweepParts during ffmpeg keeps cover and chapters intact for a real segmented download", { skip: !HAS_FFMPEG && "ffmpeg/ffprobe not found" }, async (t) => {
+  const srv = await fileServer(t, {
+    "/v.mp4": { body: media.video },
+    "/a.m4a": { body: media.audio },
+    "/cover.jpg": { body: media.jpg },
+  });
+  const { m, settings } = setup(t, () => baseInfo(srv.base, {
+    thumbnail: `${srv.base}/cover.jpg`,
+    artist: "Sweep Artist",
+    chapters: CHAPTERS,
+  }));
+  // Mirror main.js wiring where every settings change calls sweepParts().
+  settings.on("change", () => m.sweepParts());
+
+  const realFfmpeg = m.ffmpeg.bind(m);
+  m.ffmpeg = async (args, j, rt) => {
+    settings.set({ maxActive: 2 });
+    return realFfmpeg(args, j, rt);
+  };
+
+  const f1 = once(m, "finished");
+  await m.add("http://video.test/audio-sweep", "mp3");
+  const [mp3] = await f1;
+  const mp3Info = probe(mp3.filepath);
+  assert.equal(mp3Info.streams.find((s) => s.disposition?.attached_pic === 1)?.codec_name, "mjpeg");
+  assert.equal(mp3Info.format.tags.artist, "Sweep Artist");
+
+  const f2 = once(m, "finished");
+  await m.add("http://video.test/video-sweep", "v720");
+  const [mp4] = await f2;
+  assert.equal(probe(mp4.filepath).chapters.length, 3);
+  assert.deepEqual(fs.readdirSync(m.partsDir()), []);
+});
+
 test("draftVideo and resolvePick store artist on audio, chapters on video, and skip invalid thumbnail strings", async (t) => {
   const { m } = setup(t, () => ({
     id: "vid",

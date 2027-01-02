@@ -1509,7 +1509,10 @@ class Manager extends EventEmitter {
         dirs.add(path.dirname(st.path));
       }
       if (j.tempDir) dirs.add(j.tempDir);
-      if (j.mode === "ytdlp" && j.status !== "done" && j.status !== "cancelled") bases.push(this.ytdlpBase(j) + ".");
+      if (j.status !== "done" && j.status !== "cancelled") {
+        bases.push(`${j.id}.sub.`, `${j.id}.cover.`, `${j.id}.chapters.`);
+        if (j.mode === "ytdlp") bases.push(this.ytdlpBase(j) + ".");
+      }
       // A finished file sits one to three folders below the download folder it was saved to.
       let up = j.filepath ? path.dirname(j.filepath) : "";
       for (let i = 0; up && i < 3; i++) {
