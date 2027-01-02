@@ -25,6 +25,7 @@
       b.onclick = () => {
         pk.quality = q.id;
         for (const other of grid.children) other.setAttribute("aria-pressed", String(other === b));
+        pk.onQuality?.(q);
       };
       grid.append(b);
     }

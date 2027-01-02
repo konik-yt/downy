@@ -5,6 +5,8 @@ const path = require("path");
 const { once } = require("events");
 const { fileServer, randomBytes } = require("./helpers");
 const { manager, savedRows, fakeFfmpeg, until } = require("./manager-helpers");
+const { Manager } = require("../src/main/manager");
+const { Settings } = require("../src/main/settings");
 
 // Videos the fake YouTube knows. Each has video files at its heights and one audio file.
 const VIDEOS = {
@@ -198,4 +200,111 @@ test("a playlist video that was waiting when Downy closed reads its formats when
   const done = await finished;
   assert.deepEqual(done.map((d) => path.basename(d.filepath)).sort(), ["Alpha (720p).mp4", "Delta (720p).mp4"]);
   assert.equal(path.dirname(done[0].filepath), path.join(values.downloadDir, "YouTube", "720p", "My Mix"));
+});
+
+test("a scheduled playlist waits for the schedule and reads nothing until released", async (t) => {
+  const srv = await fileServer(t, files());
+  const { m, dataDir, gets } = setup(t, srv.base);
+  const { batch, downloads } = m.addPlaylist(LISTING, ["aaaaaaaaaaa", "ddddddddddd"], "v720", { schedule: true });
+
+  assert.deepEqual(downloads.map((d) => [d.status, d.scheduled, d.batch]), [
+    ["scheduled", true, batch],
+    ["scheduled", true, batch],
+  ]);
+  assert.deepEqual(gets, []);
+  assert.deepEqual(savedRows(dataDir).map((r) => [r.status, r.onSchedule]), [
+    ["scheduled", true],
+    ["scheduled", true],
+  ]);
+
+  const finished = finishedAfter(m, 2);
+  m.releaseScheduled();
+  const done = await finished;
+  assert.deepEqual(done.map((d) => path.basename(d.filepath)), ["Alpha (720p).mp4", "Delta (720p).mp4"]);
+  assert.deepEqual(gets, ["aaaaaaaaaaa", "ddddddddddd"].map((id) => `https://www.youtube.com/watch?v=${id}`));
+});
+
+function setupWithSettings(t, base, infoById, extraSettings = {}) {
+  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "downy-pl-set-"));
+  const dataDir = path.join(root, "data");
+  const settings = new Settings(dataDir);
+  settings.set({ downloadDir: path.join(root, "Downy"), connections: 2, maxActive: 3, organize: true, ...extraSettings });
+  const cache = {
+    get: async (url) => {
+      const id = new URL(url).searchParams.get("v");
+      return { info: { ...info(base, id), ...(infoById[id] || {}) }, file: "" };
+    },
+  };
+  const m = new Manager({ dataDir, cache, settings });
+  t.after(async () => {
+    await m.shutdown();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  return { m, settings, dataDir, calls: fakeFfmpeg(t, m, "merged") };
+}
+
+test("playlist videos resolve subtitles by language and skip missing ones cleanly", async (t) => {
+  const srv = await fileServer(t, {
+    ...files(),
+    "/en.srt": { body: Buffer.from("1\n00:00:00,000 --> 00:00:01,000\nHi\n") },
+    "/de.vtt": { body: Buffer.from("WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHallo\n") },
+  });
+  const subInfo = {
+    aaaaaaaaaaa: {
+      subtitles: { en: [{ ext: "srt", name: "English", url: `${srv.base}/en.srt` }] },
+      automatic_captions: {
+        "en-orig": [{ ext: "srt", name: "English (Original)", url: `${srv.base}/en.srt` }],
+      },
+    },
+    bbbbbbbbbbb: {
+      automatic_captions: { "de-orig": [{ ext: "vtt", name: "German (Original)", url: `${srv.base}/de.vtt` }] },
+    },
+    ddddddddddd: {},
+  };
+  const { m, settings, dataDir } = setupWithSettings(t, srv.base, subInfo);
+  const finished = finishedAfter(m, 3);
+  m.addPlaylist(LISTING, ["aaaaaaaaaaa", "bbbbbbbbbbb", "ddddddddddd"], "v720", { subtitleLangs: ["en", "de"] });
+  const [alpha, bravo, delta] = await finished;
+
+  assert.deepEqual(m.get(alpha.id).subtitles.map((s) => s.id), ["en"]);
+  assert.deepEqual(m.get(bravo.id).subtitles.map((s) => s.id), ["auto:de"]);
+  assert.equal(m.get(delta.id).subtitles, undefined);
+  assert.equal(delta.status, "done");
+  assert.equal(delta.note, "");
+  assert.deepEqual(settings.get().subtitleLangs, ["en", "de"]);
+  assert.deepEqual(new Settings(dataDir).get().subtitleLangs, ["en", "de"]);
+  assert.equal(new Settings(dataDir).get().lastQuality, "v720");
+});
+
+test("playlist without explicit subtitles reuses remembered languages, and audio leaves them alone", async (t) => {
+  const srv = await fileServer(t, {
+    ...files(),
+    "/en.srt": { body: Buffer.from("1\n00:00:00,000 --> 00:00:01,000\nHi\n") },
+  });
+  const subInfo = {
+    aaaaaaaaaaa: { subtitles: { en: [{ ext: "srt", name: "English", url: `${srv.base}/en.srt` }] } },
+    ddddddddddd: { subtitles: { en: [{ ext: "srt", name: "English", url: `${srv.base}/en.srt` }] } },
+  };
+  const { m, settings, dataDir } = setupWithSettings(t, srv.base, subInfo, { subtitleLangs: ["en"] });
+
+  const first = finishedAfter(m, 1);
+  m.addPlaylist(LISTING, ["aaaaaaaaaaa"], "v720");
+  const [alpha] = await first;
+  assert.deepEqual(m.get(alpha.id).subtitles.map((s) => s.id), ["en"]);
+
+  // Explicit empty array clears remembered languages and attaches no subtitles.
+  const second = finishedAfter(m, 1);
+  m.addPlaylist(LISTING, ["ddddddddddd"], "v720", { subtitleLangs: [] });
+  const [delta] = await second;
+  assert.equal(m.get(delta.id).subtitles, undefined);
+  assert.deepEqual(settings.get().subtitleLangs, []);
+
+  // Audio playlists never attach subtitles and do not overwrite remembered languages.
+  settings.set({ subtitleLangs: ["en"] });
+  const audioDone = finishedAfter(m, 1);
+  m.addPlaylist(LISTING, ["aaaaaaaaaaa"], "mp3", { subtitleLangs: [] });
+  const [mp3] = await audioDone;
+  assert.equal(m.get(mp3.id).subtitles, undefined);
+  assert.deepEqual(settings.get().subtitleLangs, ["en"]);
+  assert.equal(new Settings(dataDir).get().lastQuality, "mp3");
 });

@@ -2063,6 +2063,7 @@ function subsControl(tracks, picked) {
   box.append(sum, list);
   return box;
 }
+window.subsControl = subsControl;
 
 // The trimmer over the video. The app checks the range, so there is one parser.
 function clipRow() {
@@ -2575,6 +2576,7 @@ function wire() {
     $("scheduleBtn").setAttribute("aria-pressed", String(state.scheduleMode));
     defaultHint();
     if (state.picker?.paste) renderPicker(); // its button says Download or Schedule
+    else if (state.picker?.playlist) state.picker.paint?.();
   };
   $("url").addEventListener("input", () => {
     if (state.picker) closePicker();

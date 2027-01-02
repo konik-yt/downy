@@ -150,6 +150,41 @@ function remember(prev, list, pickedIds) {
 // What a track is called in a player's menu and in a message.
 const label = (t) => t.name + (t.auto ? " (auto-generated)" : "");
 
+const LEGACY_LANGS = new Set(["iw", "in", "ji"]);
+const LANG_NAMES = new Intl.DisplayNames(["en"], { type: "language" });
+
+function languageName(code) {
+  try {
+    return LANG_NAMES.of(String(code).replace(/_/g, "-")) || code;
+  } catch {
+    return code;
+  }
+}
+
+// The languages the playlist picker offers, sorted by name, plus any remembered codes outside the base list.
+function languageOptions(extra = []) {
+  const remembered = new Set();
+  for (const code of extra || []) {
+    if (typeof code === "string" && code.trim()) remembered.add(code.trim());
+  }
+  const codes = new Set();
+  for (const code of TERMINOLOGY.keys()) {
+    if (!LEGACY_LANGS.has(code)) codes.add(code);
+  }
+  for (const code of remembered) codes.add(code);
+  const out = [];
+  const seenNames = new Set();
+  for (const code of codes) {
+    const name = languageName(code);
+    // Electron ships a smaller ICU table that returns the raw code for some rare languages,
+    // and maps aliases such as "tw" and "ak" to the same name.
+    if (!remembered.has(code) && (name === code || seenNames.has(name))) continue;
+    seenNames.add(name);
+    out.push({ id: code, lang: code, name, auto: false });
+  }
+  return out.sort(byName);
+}
+
 // ffmpeg arguments for subtitles that are already .srt files: subs is [{ file, lang, name, auto }].
 // The inputs go after the video's own inputs, which number firstIndex. The outputs go after
 // "-c copy", since ffmpeg lets the last codec option that matches a stream win.
@@ -174,4 +209,4 @@ function convertArgs(src, out, clip) {
   return ["-i", src, ...(clip ? ["-ss", String(clip.start), "-t", String(clip.end - clip.start)] : []), out];
 }
 
-module.exports = { tracks, publicTracks, preselect, remember, langTag, label, muxArgs, convertArgs };
+module.exports = { tracks, publicTracks, preselect, remember, languageOptions, langTag, label, muxArgs, convertArgs };

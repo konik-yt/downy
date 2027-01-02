@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { tracks, publicTracks, preselect, remember, langTag, muxArgs, convertArgs } = require("../src/main/subtitles");
+const { tracks, publicTracks, preselect, remember, langTag, muxArgs, convertArgs, languageOptions } = require("../src/main/subtitles");
 
 // The shape yt-dlp gives for YouTube: every format of a language listed under one key.
 const T = "https://www.youtube.com/api/timedtext?v=abc&expire=9999999999&lang=";
@@ -195,4 +195,18 @@ test("muxArgs for no subtitles adds nothing, so a video merges as before", () =>
 test("convertArgs turns a fetched file into an SRT and cuts a clip on the output side", () => {
   assert.deepEqual(convertArgs("in.vtt", "out.srt"), ["-i", "in.vtt", "out.srt"]);
   assert.deepEqual(convertArgs("in.vtt", "out.srt", { start: 2.5, end: 4.5 }), ["-i", "in.vtt", "-ss", "2.5", "-t", "2", "out.srt"]);
+});
+
+test("languageOptions lists languages by name, skips legacy duplicates, and keeps extra remembered codes", () => {
+  const list = languageOptions(["pt-BR", "not valid code"]);
+  assert.ok(list.length > 100);
+  const en = list.find((l) => l.id === "en");
+  assert.deepEqual(en, { id: "en", lang: "en", name: "English", auto: false });
+  assert.ok(list.some((l) => l.id === "pt-BR" && l.name === "Brazilian Portuguese"));
+  assert.ok(list.some((l) => l.id === "not valid code"));
+  for (const l of list) if (l.id !== "not valid code") assert.notEqual(l.name, l.id, l.id);
+  const baseNames = list.filter((l) => !["pt-BR", "not valid code"].includes(l.id)).map((l) => l.name);
+  assert.equal(new Set(baseNames).size, baseNames.length, "no duplicate base language names");
+  for (const legacy of ["iw", "in", "ji"]) assert.equal(list.some((l) => l.id === legacy), false, legacy);
+  assert.deepEqual(list.map((l) => l.name), [...list.map((l) => l.name)].sort((a, b) => a.localeCompare(b, "en")));
 });

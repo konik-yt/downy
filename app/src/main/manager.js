@@ -737,25 +737,41 @@ class Manager extends EventEmitter {
 
   // A video of a playlist, before Downy has read its formats. `pick` is the quality chosen for the whole
   // list, and run() turns it into streams once the file's turn comes, so adding 200 videos asks YouTube nothing.
-  // `sub` is the folder named after the playlist.
-  draftEntry(entry, qualityId, listTitle) {
+  // `sub` is the folder named after the playlist. `subtitleLangs` holds the languages to look for on its turn.
+  draftEntry(entry, qualityId, listTitle, subtitleLangs) {
     const q = quality(qualityId);
     if (!q) throw new Error("That quality is not available");
-    return {
+    const job = {
       id: crypto.randomUUID().replace(/-/g, "").slice(0, 12), url: entry.url, source: "youtube", videoId: entry.id,
       title: entry.title, thumbnail: entry.thumbnail, duration: entry.duration || 0,
       pick: q.id, sub: listTitle ? safeName(listTitle) : "", kind: q.kind, height: q.height || null, label: q.label, folder: q.folder,
       selector: "", mode: "segmented", streams: [], expected: 0, downloaded: 0, speed: 0, eta: null,
       status: "queued", error: "", filepath: "", created: Date.now(), finished: null,
     };
+    if (q.kind === "video" && Array.isArray(subtitleLangs)) {
+      const langs = [...new Set(subtitleLangs.filter((x) => typeof x === "string" && x.trim()).map((x) => x.trim()))];
+      if (langs.length) job.subtitleLangs = langs;
+    }
+    return job;
   }
 
   // The videos of a listing whose ids are picked, as one batch that runs one file at a time in the playlist's order.
-  addPlaylist(listing, ids, qualityId) {
+  // opts: { schedule, subtitleLangs }. Without subtitleLangs, the remembered languages from settings are used.
+  addPlaylist(listing, ids, qualityId, opts = {}) {
+    const q = quality(qualityId);
+    if (!q) throw new Error("That quality is not available");
     const wanted = new Set(ids);
-    const drafts = listing.entries.filter((e) => wanted.has(e.id)).map((e) => this.draftEntry(e, qualityId, listing.title));
+    const hasSubs = Array.isArray(opts.subtitleLangs);
+    const langs = hasSubs ? opts.subtitleLangs : this.settings.get().subtitleLangs;
+    const drafts = listing.entries.filter((e) => wanted.has(e.id)).map((e) => this.draftEntry(e, qualityId, listing.title, langs));
     if (!drafts.length) throw new Error("Pick at least one video");
-    return this.commitBatch(drafts, {}, "one");
+    const res = this.commitBatch(drafts, { schedule: !!opts.schedule }, "one");
+    const patch = { lastQuality: q.id };
+    if (hasSubs && q.kind === "video") {
+      patch.subtitleLangs = [...new Set(opts.subtitleLangs.filter((x) => typeof x === "string" && x.trim()).map((x) => x.trim()))];
+    }
+    this.settings.set?.(patch);
+    return res;
   }
 
   // Reads the video's formats and fills in what draftVideo() would have. The folder, kind and sub stay as
@@ -766,6 +782,13 @@ class Manager extends EventEmitter {
     const option = pickOption(buildOptions(entry.info), j.pick);
     if (!option) throw new Error("This video has no format for the quality picked");
     Object.assign(j, videoFields(j.url, entry, option, null));
+    if (j.kind === "video" && j.subtitleLangs?.length) {
+      const list = subtitles.tracks(entry.info);
+      const ids = subtitles.preselect(list, j.subtitleLangs);
+      const picked = list.filter((t) => ids.includes(t.id)).map(({ id, key, lang, name, auto }) => ({ id, key, lang, name, auto }));
+      if (picked.length) j.subtitles = picked;
+      else delete j.subtitles;
+    }
     this._touch(j);
     this._indexJob(j);
     this.saveSoon();
@@ -988,7 +1011,9 @@ class Manager extends EventEmitter {
       if (r.ok) drafts.push(r.value);
       else failed.push({ name: l.name || l.url, error: r.error });
     }
-    return this._commitChecked(drafts, failed, schedule);
+    const res = this._commitChecked(drafts, failed, schedule);
+    if (videos.length) this.settings.set?.({ lastQuality: qualityId });
+    return res;
   }
 
   // Adds the links that passed the check as one batch, or says why none did.
