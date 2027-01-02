@@ -2184,7 +2184,7 @@ function flash(id) {
 const LIMITS = { connections: [1, 32], maxActive: [1, 10] };
 const RATE_UNITS = { KB: 1024, MB: 1048576 };
 // The switches in Settings, each named after its setting.
-const SWITCHES = ["organize", "subtitleFiles", "allNetworks", "limitOn", "confirm", "warnDuplicates", "showOnStart", "closeToTray", "openAtLogin", "notify"];
+const SWITCHES = ["organize", "subtitleFiles", "embedMetadata", "allNetworks", "limitOn", "confirm", "warnDuplicates", "showOnStart", "closeToTray", "openAtLogin", "notify"];
 const formatRateValue = (bytes, unit) => (bytes / RATE_UNITS[unit]).toFixed(2).replace(/\.?0+$/, "");
 
 // The rate typed into a form's speed fields, or null when it is not a number above 0.

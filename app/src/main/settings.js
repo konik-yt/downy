@@ -15,6 +15,7 @@ const DEFAULTS = {
   organize: true, // put files in MP3, M4A, 720p, 1080p ... folders
   subtitleFiles: false, // save subtitles as .srt files beside the video instead of embedding them
   subtitleLangs: [], // languages picked for earlier videos, ticked again on the next one
+  embedMetadata: true, // add cover art and artist to audio, and chapters to videos
   lastQuality: "v1080", // quality picked last in the playlist and paste pickers
   showOnStart: true, // bring the window up when the extension starts a download
   closeToTray: true,

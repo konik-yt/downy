@@ -280,6 +280,21 @@ function loadExtension({ downy = () => ({ ok: true }), bundled = null, stores = 
   let reloads = 0;
   const sessionData = {};
   const cookieQueries = [];
+  const menuItems = new Map();
+  const scriptCalls = [];
+  const actionLog = [];
+  let lastError = null;
+  let lastErrorRead = true;
+  let unreadLastErrors = 0;
+  const setLastError = (err) => {
+    lastError = err;
+    lastErrorRead = !err;
+  };
+  const finishLastError = () => {
+    if (lastError && !lastErrorRead) unreadLastErrors++;
+    lastError = null;
+    lastErrorRead = true;
+  };
 
   const downloads = {
     onDeterminingFilename: on("determining"),
@@ -293,6 +308,7 @@ function loadExtension({ downy = () => ({ ok: true }), bundled = null, stores = 
   const chrome = {
     runtime: {
       id: "downy-ext",
+      get lastError() { lastErrorRead = true; return lastError; },
       getManifest: () => ({ version: "9.9.9" }),
       getURL: (p) => `chrome-extension://downy-ext/${p}`,
       reload: () => reloads++,
@@ -317,8 +333,38 @@ function loadExtension({ downy = () => ({ ok: true }), bundled = null, stores = 
       getAll: async (q) => (cookieQueries.push(q), [{ name: "c", value: q.url ? new URL(q.url).pathname : q.domain }]),
       getAllCookieStores: async () => stores,
     },
+    contextMenus: {
+      onClicked: on("menuClicked"),
+      remove: (id, cb) => queueMicrotask(() => {
+        if (menuItems.has(id)) {
+          menuItems.delete(id);
+          setLastError(null);
+        } else {
+          setLastError({ message: `Cannot find menu item with id ${id}` });
+        }
+        cb?.();
+        finishLastError();
+      }),
+      create: (props, cb) => queueMicrotask(() => {
+        if (menuItems.has(props.id)) {
+          setLastError({ message: `Duplicate id: ${props.id}` });
+        } else {
+          menuItems.set(props.id, { ...props });
+          setLastError(null);
+        }
+        cb?.();
+        finishLastError();
+      }),
+    },
+    action: {
+      setBadgeBackgroundColor: async (info) => actionLog.push(["badgeColor", info]),
+      setBadgeText: async (info) => actionLog.push(["badgeText", info]),
+      setTitle: async (info) => actionLog.push(["title", info]),
+    },
     downloads,
-    scripting: {},
+    scripting: {
+      executeScript: async (opts) => (scriptCalls.push(opts), [{ result: true }]),
+    },
     tabs: {},
   };
   const fetch = async (url, init = {}) => {
@@ -340,7 +386,9 @@ function loadExtension({ downy = () => ({ ok: true }), bundled = null, stores = 
   const context = vm.createContext({ chrome, fetch, navigator, setTimeout, clearTimeout, URL, console });
   vm.runInContext(SOURCE, context);
   return {
-    ctx: context, log, listeners, sessionData, cookieQueries, items,
+    ctx: context, log, listeners, sessionData, cookieQueries, items, scriptCalls, actionLog,
+    menuItems: () => [...menuItems.values()],
+    unreadLastErrors: () => unreadLastErrors,
     localReads: () => localReads,
     reloads: () => reloads,
     // Sends a message the way a content script in `tab` does, or the popup without one.
@@ -621,6 +669,230 @@ test("takeOver resumes Chrome when an unexpected error happens after pausing", a
   ext.ctx.chrome.downloads.search = async () => { throw new Error("boom"); };
   await assert.rejects(ext.ctx.takeOver(item()), /boom/);
   assert.deepEqual(ext.log.filter((e) => e[0] === "pause" || e[0] === "resume"), [["pause", 7], ["resume", 7]]);
+});
+
+test("context menu item is created once across install, update and startup", async () => {
+  const ext = loadExtension();
+  ext.listeners.installed();
+  ext.listeners.startup();
+  ext.listeners.installed();
+  await flush();
+  assert.deepEqual(plain(ext.menuItems()), [{
+    id: "download-with-downy",
+    title: "Download with Downy",
+    contexts: ["link"],
+    targetUrlPatterns: ["http://*/*", "https://*/*"],
+  }]);
+  assert.equal(ext.unreadLastErrors(), 0);
+});
+
+test("right-clicking a link sends it to /api/file even when Catch Chrome downloads is off", async () => {
+  const ext = loadExtension({ settings: { catchDownloads: false } });
+  ext.listeners.menuClicked({ menuItemId: "other", linkUrl: "https://site.example/ignored.zip" }, { id: 5, incognito: false });
+  await flush();
+  assert.equal(ext.downyCalls().length, 0);
+
+  ext.listeners.menuClicked(
+    { menuItemId: "download-with-downy", linkUrl: "https://site.example/archive.zip", pageUrl: "https://user:pass@site.example/page#section" },
+    { id: 5, incognito: false },
+  );
+  await flush();
+  const calls = ext.downyCalls();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][1], "/api/file");
+  assert.deepEqual(plain(calls[0][2]), {
+    url: "https://site.example/archive.zip",
+    filename: "",
+    referrer: "https://site.example/page",
+    mime: "",
+    cookies: "c=/archive.zip",
+    userAgent: "TestAgent/1",
+    acceptLanguage: "en-US,en",
+  });
+  assert.deepEqual(plain(ext.actionLog), [
+    ["badgeText", { tabId: 5, text: "" }],
+    ["title", { tabId: 5, title: "Downy" }],
+    ["badgeText", { text: "" }],
+    ["title", { title: "Downy" }],
+  ]);
+
+  await ext.ctx.downloadLink(
+    { menuItemId: "download-with-downy", linkUrl: "https://site.example/b.zip", frameUrl: "https://cdn.example/frame", pageUrl: "https://site.example/page" },
+    { id: 5, incognito: false },
+  );
+  assert.equal(ext.downyCalls()[1][2].referrer, "https://cdn.example/frame");
+
+  await ext.ctx.downloadLink(
+    { menuItemId: "download-with-downy", linkUrl: "https://site.example/c.zip", frameUrl: "about:blank", pageUrl: "https://site.example/page" },
+    { id: 5, incognito: false },
+  );
+  assert.equal(ext.downyCalls()[2][2].referrer, "https://site.example/page");
+
+  await ext.ctx.downloadLink(
+    { menuItemId: "download-with-downy", linkUrl: "https://site.example/d.zip", frameUrl: "about:blank", pageUrl: "chrome-extension://abc/page.html" },
+    { id: 5, url: "https://site.example/tab#hash", incognito: false },
+  );
+  assert.equal(ext.downyCalls()[3][2].referrer, "https://site.example/tab");
+});
+
+test("right-clicking a link in an incognito tab uses the incognito cookie store and sets incognito", async () => {
+  const ext = loadExtension({ stores: [{ id: "0" }, { id: "1" }] });
+  assert.equal(
+    await ext.ctx.downloadLink(
+      { menuItemId: "download-with-downy", linkUrl: "https://site.example/secret.zip", pageUrl: "https://site.example/" },
+      { id: 9, incognito: true },
+    ),
+    true,
+  );
+  assert.deepEqual(ext.cookieQueries.map((q) => q.storeId), ["1"]);
+  assert.equal(ext.downyCalls()[0][2].cookies, "c=/secret.zip");
+  assert.equal(ext.downyCalls()[0][2].incognito, true);
+
+  const noAccess = loadExtension({ stores: [{ id: "0" }] });
+  assert.equal(
+    await noAccess.ctx.downloadLink(
+      { menuItemId: "download-with-downy", linkUrl: "https://site.example/secret.zip", pageUrl: "https://site.example/" },
+      { id: 9, incognito: true },
+    ),
+    true,
+  );
+  assert.equal(noAccess.cookieQueries.length, 0);
+  assert.equal(noAccess.downyCalls()[0][2].cookies, "");
+  assert.equal(noAccess.downyCalls()[0][2].incognito, true);
+});
+
+test("right-clicking a link shows an error toast when Downy is closed or refuses the link", async () => {
+  const offline = loadExtension({ downy: () => "offline" });
+  assert.equal(
+    await offline.ctx.downloadLink(
+      { menuItemId: "download-with-downy", linkUrl: "https://site.example/a.zip", pageUrl: "https://site.example/" },
+      { id: 3, incognito: false },
+    ),
+    false,
+  );
+  assert.equal(offline.scriptCalls.length, 1);
+  assert.deepEqual(plain(offline.scriptCalls[0].target), { tabId: 3 });
+  assert.match(offline.scriptCalls[0].args[0], /Downy is not running/);
+
+  const page = loadExtension({ downy: () => ({ status: 400, error: "This link opens a web page, not a file" }) });
+  assert.equal(
+    await page.ctx.downloadLink(
+      { menuItemId: "download-with-downy", linkUrl: "https://site.example/about", pageUrl: "https://site.example/" },
+      { id: 4, incognito: false },
+    ),
+    false,
+  );
+  assert.equal(page.scriptCalls[0].args[0], "This link opens a web page, not a file");
+
+  const bad = loadExtension();
+  assert.equal(
+    await bad.ctx.downloadLink(
+      { menuItemId: "download-with-downy", linkUrl: "javascript:alert(1)", pageUrl: "https://site.example/" },
+      { id: 4, incognito: false },
+    ),
+    false,
+  );
+  assert.equal(bad.downyCalls().length, 0);
+  assert.match(bad.scriptCalls[0].args[0], /http and https/);
+});
+
+test("right-click error falls back to the toolbar badge when scripting the tab fails", async () => {
+  let fail = true;
+  const ext = loadExtension({ downy: () => (fail ? "offline" : { ok: true }) });
+  ext.ctx.chrome.scripting.executeScript = async () => { throw new Error("Cannot access a chrome:// URL"); };
+  assert.equal(
+    await ext.ctx.downloadLink(
+      { menuItemId: "download-with-downy", linkUrl: "https://site.example/a.zip", pageUrl: "https://site.example/" },
+      { id: 12, incognito: false },
+    ),
+    false,
+  );
+  assert.deepEqual(plain(ext.actionLog), [
+    ["badgeColor", { tabId: 12, color: "#b42318" }],
+    ["badgeText", { tabId: 12, text: "!" }],
+    ["title", { tabId: 12, title: "Downy: Downy is not running. Open the Downy app from the Start menu, then try again." }],
+  ]);
+
+  fail = false;
+  assert.equal(
+    await ext.ctx.downloadLink(
+      { menuItemId: "download-with-downy", linkUrl: "https://site.example/a.zip", pageUrl: "https://site.example/" },
+      { id: 12, incognito: false },
+    ),
+    true,
+  );
+  assert.deepEqual(plain(ext.actionLog.slice(-4)), [
+    ["badgeText", { tabId: 12, text: "" }],
+    ["title", { tabId: 12, title: "Downy" }],
+    ["badgeText", { text: "" }],
+    ["title", { title: "Downy" }],
+  ]);
+
+  // A toast script returning false (e.g. an SVG/XML document where attachShadow throws) falls back too.
+  fail = true;
+  ext.ctx.chrome.scripting.executeScript = async () => [{ result: false }];
+  ext.actionLog.length = 0;
+  await ext.ctx.downloadLink(
+    { menuItemId: "download-with-downy", linkUrl: "https://site.example/a.zip", pageUrl: "https://site.example/" },
+    { id: 12, incognito: false },
+  );
+  assert.equal(ext.actionLog[1][1].text, "!");
+  assert.equal(ext.actionLog[1][1].tabId, 12);
+
+  // Missing tab or TAB_ID_NONE (-1) uses the global badge instead of failing on tabId -1.
+  for (const tab of [undefined, { id: -1, incognito: false }]) {
+    ext.actionLog.length = 0;
+    ext.ctx.chrome.scripting.executeScript = async () => { throw new Error("should not run"); };
+    await ext.ctx.downloadLink(
+      { menuItemId: "download-with-downy", linkUrl: "https://site.example/a.zip", pageUrl: "https://site.example/" },
+      tab,
+    );
+    assert.deepEqual(plain(ext.actionLog), [
+      ["badgeColor", { color: "#b42318" }],
+      ["badgeText", { text: "!" }],
+      ["title", { title: "Downy: Downy is not running. Open the Downy app from the Start menu, then try again." }],
+    ]);
+  }
+});
+
+test("the injected error toast replaces an older one and closes on click or timeout", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const rootEl = new FakeElement();
+  let shadow = null;
+  const document = {
+    documentElement: rootEl,
+    body: rootEl,
+    querySelector: () => rootEl.children[0] || null,
+    createElement: () => {
+      const e = new FakeElement();
+      e.attachShadow = () => (shadow = new FakeElement());
+      return e;
+    },
+  };
+  const ext = loadExtension();
+  const fn = vm.runInNewContext(`(${ext.ctx.showToast.toString()})`, { document, setTimeout, clearTimeout });
+
+  assert.equal(fn("First error"), true);
+  assert.equal(rootEl.children.length, 1);
+  assert.match(shadow.textContent, /First error/);
+
+  assert.equal(fn("Second error"), true);
+  assert.equal(rootEl.children.length, 1, "previous toast is replaced");
+  assert.match(shadow.textContent, /Second error/);
+
+  // Clicking the dismiss button removes it immediately.
+  const box = shadow.children[1];
+  const close = box.children[1];
+  close.on.click();
+  assert.equal(rootEl.children.length, 0);
+
+  // Without clicking, it removes itself after 6 seconds.
+  fn("Third error");
+  assert.equal(rootEl.children.length, 1);
+  t.mock.timers.tick(5999);
+  assert.equal(rootEl.children.length, 1);
+  t.mock.timers.tick(1);
+  assert.equal(rootEl.children.length, 0);
 });
 
 // ------------------------------------------------------- extension/overlay.js, content.js and popup.js
