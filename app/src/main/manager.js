@@ -161,6 +161,21 @@ async function unlinkWithRetry(file) {
   throw lastErr;
 }
 
+async function renameWithRetry(from, to) {
+  let lastErr;
+  for (const wait of [0, 50, 150, 300]) {
+    if (wait) await new Promise((r) => setTimeout(r, wait));
+    try {
+      await fs.promises.rename(from, to);
+      return;
+    } catch (e) {
+      lastErr = e;
+      if (!LOCKED_CODES.has(e.code)) throw e;
+    }
+  }
+  throw lastErr;
+}
+
 // Strips huge base64 payloads from data: URLs and caps stored URL length.
 function cleanImportUrl(url, mime) {
   const s = String(url || "");
@@ -262,7 +277,7 @@ function videoFields(url, entry, option, clip) {
     if (artist) meta.artist = artist;
   }
   return {
-    videoId: info.id, title: info.title || url, thumbnail: info.thumbnail || metadata.thumbnailUrl(info), duration: info.duration || 0,
+    videoId: info.id, title: info.title || url, thumbnail: metadata.thumbnailUrl(info), duration: info.duration || 0,
     height: option.height || null, label: option.label,
     selector: option.selector || option.streams.map((s) => s.formatId).join("+"),
     mode: http ? "segmented" : "ytdlp",
@@ -1809,7 +1824,7 @@ class Manager extends EventEmitter {
   }
 
   // Adds cover art, artist or shifted chapters to a file yt-dlp already saved.
-  // Any failure leaves the downloaded file untouched and never fails the download.
+  // Any non-abort failure leaves the downloaded file untouched and never fails the download.
   async tagYtdlp(j, rt) {
     if (this.settings.get().embedMetadata === false) return;
     const src = j.filepath;
@@ -1826,12 +1841,13 @@ class Manager extends EventEmitter {
           await this.ffmpeg(args(tmp), j, rt);
           const st = await fs.promises.stat(tmp);
           if (st.size <= 0) throw new Error("empty output");
-          await fs.promises.rename(tmp, src);
+          await renameWithRetry(tmp, src);
           tmp = "";
           return true;
-        } catch {
-          removeQuietly(tmp);
+        } catch (e) {
+          await unlinkWithRetry(tmp).catch(() => {});
           tmp = "";
+          if (rt.ctrl.signal.aborted || e instanceof AbortError) throw new AbortError();
           return false;
         }
       };
@@ -1841,6 +1857,9 @@ class Manager extends EventEmitter {
         if (!text) return;
         chaptersFile = path.join(parts, `${j.id}.chapters.ffmeta`);
         await fs.promises.writeFile(chaptersFile, text, "utf8");
+        j.status = "merging";
+        j.postProgress = 0;
+        this.changed();
         await replaceWith((out) => metadata.tagVideoArgs(src, out, { chaptersFile, ext }));
       } else {
         if (metadata.canEmbedCover(ext) && j.thumbnail) {
@@ -1848,14 +1867,18 @@ class Manager extends EventEmitter {
         }
         const artist = j.artist || "";
         if (!cover && !artist) return;
+        j.status = "converting";
+        j.postProgress = 0;
+        this.changed();
         const ok = await replaceWith((out) => metadata.tagAudioArgs(src, out, { cover, artist, ext }));
         if (!ok && cover && artist && !rt.ctrl.signal.aborted) {
           await replaceWith((out) => metadata.tagAudioArgs(src, out, { artist, ext }));
         }
       }
-    } catch {}
-    finally {
-      removeQuietly(tmp);
+    } catch (e) {
+      if (rt.ctrl.signal.aborted || e instanceof AbortError) throw new AbortError();
+    } finally {
+      if (tmp) await unlinkWithRetry(tmp).catch(() => {});
       removeQuietly(cover);
       removeQuietly(chaptersFile);
     }

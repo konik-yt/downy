@@ -37,6 +37,10 @@ test("chaptersOf normalizes, sorts and fills missing end times", () => {
       { start_time: 90, title: "Outro" },
       { start_time: -5, end_time: 10, title: "Bad negative" },
       { start_time: 50, end_time: 50, title: "Zero" },
+      { start_time: null, end_time: 10, title: "Null start" },
+      { start_time: "", end_time: 10, title: "Empty start" },
+      { start_time: false, end_time: 10, title: "Bool start" },
+      { start_time: 10, end_time: false, title: "Bool end" },
       null,
     ],
   });
@@ -103,6 +107,7 @@ test("imageFormat detects image types from magic bytes", () => {
   assert.equal(metadata.imageFormat(WEBP), "webp");
   assert.equal(metadata.imageFormat(GIF), "gif");
   assert.equal(metadata.imageFormat(BMP), "bmp");
+  assert.equal(metadata.imageFormat(Buffer.concat([Buffer.alloc(4), Buffer.from("ftypavif")])), "avif");
   assert.equal(metadata.imageFormat(Buffer.from("<html>")), "");
   assert.equal(metadata.imageFormat(Buffer.from([0xff])), "");
 });
@@ -127,12 +132,19 @@ test("fetchCover saves JPEG and PNG directly, converts WebP, and handles failure
     "/b.png": { body: PNG },
     "/c.webp": { body: WEBP },
     "/d.webp": { body: WEBP },
+    "/playlist.m3u8": { body: Buffer.from("#EXTM3U\nhttps://evil.test/secret\n") },
     "/empty.jpg": { body: Buffer.alloc(0) },
     "/slow.jpg": { body: JPG, hold: true },
   });
   const hugeSrv = await rawServer(t, (req, res) => {
     res.writeHead(200, { "Content-Length": String(25 * 1024 * 1024), "Content-Type": "image/jpeg" });
     res.end(JPG);
+  });
+  const chunkedHugeSrv = await rawServer(t, (req, res) => {
+    res.writeHead(200, { "Content-Type": "image/jpeg", "Transfer-Encoding": "chunked" });
+    const chunk = Buffer.alloc(1024 * 1024, 0xaa);
+    for (let i = 0; i < 22; i++) res.write(chunk);
+    res.end();
   });
   const parts = tempDir(t);
   let converted = 0;
@@ -155,7 +167,8 @@ test("fetchCover saves JPEG and PNG directly, converts WebP, and handles failure
   const webp = await metadata.fetchCover(`${srv.base}/c.webp`, parts, "j3", {
     runFfmpeg: async (args) => {
       converted++;
-      assert.match(args[1], /j3\.cover\.webp$/);
+      assert.deepEqual(args.slice(0, 3), ["-protocol_whitelist", "file", "-i"]);
+      assert.match(args[3], /j3\.cover\.webp$/);
       fs.writeFileSync(args.at(-1), JPG);
     },
   });
@@ -171,9 +184,17 @@ test("fetchCover saves JPEG and PNG directly, converts WebP, and handles failure
   assert.equal(fs.existsSync(path.join(parts, "j4.cover.webp")), false);
   assert.equal(fs.existsSync(path.join(parts, "j4.cover.jpg")), false);
 
-  // 404, oversized and empty responses return "".
+  // Unrecognized payload (e.g. HLS playlist) is rejected without calling ffmpeg.
+  let ffmpegCalled = false;
+  assert.equal(await metadata.fetchCover(`${srv.base}/playlist.m3u8`, parts, "j9", {
+    runFfmpeg: async () => { ffmpegCalled = true; },
+  }), "");
+  assert.equal(ffmpegCalled, false);
+
+  // 404, oversized (header and chunked stream) and empty responses return "".
   assert.equal(await metadata.fetchCover(`${srv.base}/missing.jpg`, parts, "j5"), "");
   assert.equal(await metadata.fetchCover(`${hugeSrv.base}/huge.jpg`, parts, "j6"), "");
+  assert.equal(await metadata.fetchCover(`${chunkedHugeSrv.base}/chunked.jpg`, parts, "j6b"), "");
   assert.equal(await metadata.fetchCover(`${srv.base}/empty.jpg`, parts, "j7"), "");
 
   // Abort propagates AbortError.

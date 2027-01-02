@@ -7,6 +7,7 @@ const { execFileSync } = require("child_process");
 const { once } = require("events");
 const { Manager } = require("../src/main/manager");
 const { Settings } = require("../src/main/settings");
+const { AbortError } = require("../src/main/segmented");
 const tools = require("../src/main/tools");
 const { fileServer } = require("./helpers");
 
@@ -223,6 +224,28 @@ test("segmented MP4 keeps both embedded subtitles and chapters", { skip: !HAS_FF
   assert.equal(info.chapters.length, 3);
 });
 
+test("single-stream combined segmented video embeds chapters cleanly", { skip: !HAS_FFMPEG && "ffmpeg/ffprobe not found" }, async (t) => {
+  const srv = await fileServer(t, { "/c.mp4": { body: media.combined } });
+  const { m } = setup(t, () => ({
+    id: "comb",
+    title: "Combined",
+    duration: 8,
+    thumbnail: "",
+    chapters: CHAPTERS,
+    formats: [
+      { format_id: "c1", ext: "mp4", protocol: "https", url: `${srv.base}/c.mp4`, vcodec: "mp4v", acodec: "mp4a", height: 720, filesize: media.combined.length, http_headers: {} },
+    ],
+  }));
+
+  const finished = once(m, "finished");
+  await m.add("http://video.test/combined", "v720");
+  const [done] = await finished;
+
+  const info = probe(done.filepath);
+  assert.deepEqual(info.streams.filter((s) => s.codec_type === "video" || s.codec_type === "audio").map((s) => s.codec_type), ["video", "audio"]);
+  assert.deepEqual(info.chapters.map((c) => c.tags.title), ["Intro", "Main=Part; #1", "Outro"]);
+});
+
 test("embedMetadata false skips cover, artist and chapters and never fetches the thumbnail", { skip: !HAS_FFMPEG && "ffmpeg/ffprobe not found" }, async (t) => {
   const srv = await fileServer(t, {
     "/v.mp4": { body: media.video },
@@ -427,16 +450,79 @@ test("yt-dlp path tags mp3, m4a, mp4 clip, mkv and webm, skips unsupported conta
   assert.equal(job.status, "done");
   assert.equal(probe(wired).format.tags.artist, "Wired Artist");
   assert.equal(probe(wired).streams.find((s) => s.disposition?.attached_pic === 1)?.codec_name, "mjpeg");
+
+  // tagYtdlp preserves existing embedded subtitles when adding chapters.
+  const subSrt = path.join(outDir, "en.srt");
+  fs.writeFileSync(subSrt, "1\n00:00:00,500 --> 00:00:02,000\nHello\n");
+  const withSub = path.join(outDir, "with-sub.mp4");
+  execFileSync(FFMPEG, [
+    "-y", "-hide_banner", "-loglevel", "error",
+    "-i", path.join(outDir, "clip.mp4"), "-i", subSrt,
+    "-map", "0:v:0", "-map", "0:a:0", "-map", "1:0",
+    "-c", "copy", "-c:s", "mov_text", "-metadata:s:s:0", "language=eng", withSub,
+  ], { windowsHide: true });
+  await m.tagYtdlp({ id: "y11", kind: "video", filepath: withSub, chapters: [{ start: 0, end: 2, title: "Part 1" }] }, rt());
+  const subInfo = probe(withSub);
+  assert.ok(subInfo.streams.some((s) => s.codec_type === "subtitle"));
+  assert.deepEqual(subInfo.chapters.map((c) => c.tags.title), ["Part 1"]);
 });
 
-test("draftVideo stores artist only on audio jobs and chapters only on video jobs", async (t) => {
+test("abort during tagYtdlp propagates AbortError and marks cancelled instead of done", { skip: !HAS_FFMPEG && "ffmpeg/ffprobe not found" }, async (t) => {
+  const srv = await fileServer(t, { "/slow.jpg": { body: media.jpg, hold: true } });
+  const { m, root } = setup(t, () => ({}));
+  const outDir = path.join(root, "yt-abort");
+  fs.mkdirSync(outDir, { recursive: true });
+
+  // Abort while fetching cover in tagYtdlp
+  const f1 = path.join(outDir, "a.mp3");
+  fs.writeFileSync(f1, media.mp3);
+  const ctrl1 = new AbortController();
+  const job1 = { id: "ab1", mode: "ytdlp", kind: "mp3", filepath: f1, thumbnail: `${srv.base}/slow.jpg`, artist: "A", streams: [], cancelling: true };
+  m.runYtdlp = async (j) => { j.filepath = f1; };
+  const p1 = m.run(job1, { ctrl: ctrl1, proc: null });
+  await srv.asked("/slow.jpg", 1);
+  ctrl1.abort();
+  await p1;
+  assert.equal(job1.status, "cancelled");
+
+  // Abort while ffmpeg remuxes in tagYtdlp
+  const f2 = path.join(outDir, "b.mp4");
+  fs.writeFileSync(f2, media.combined);
+  const ctrl2 = new AbortController();
+  const job2 = { id: "ab2", mode: "ytdlp", kind: "video", filepath: f2, chapters: [{ start: 0, end: 2, title: "One" }], streams: [] };
+  m.ffmpeg = async () => {
+    ctrl2.abort();
+    throw new AbortError();
+  };
+  await assert.rejects(m.tagYtdlp(job2, { ctrl: ctrl2, proc: null }), (e) => e instanceof AbortError);
+  assert.equal(job2.status, "merging");
+  assert.equal(fs.readdirSync(outDir).some((n) => n.includes("tagtmp")), false);
+  assert.deepEqual(fs.readdirSync(m.partsDir()), []);
+});
+
+test("cleanup removes leftover cover and chapter temp files only inside partsDir", (t) => {
+  const { m } = setup(t, () => ({}));
+  const parts = m.partsDir();
+  const cover = path.join(parts, "jclean.cover.jpg");
+  const chap = path.join(parts, "jclean.chapters.ffmeta");
+  const outside = path.join(path.dirname(parts), "jclean.cover.jpg");
+  fs.writeFileSync(cover, "x");
+  fs.writeFileSync(chap, "y");
+  fs.writeFileSync(outside, "keep");
+  m.cleanup({ id: "jclean", thumbnail: "https://img.test/a.jpg", chapters: [{ start: 0, end: 2, title: "A" }] });
+  assert.equal(fs.existsSync(cover), false);
+  assert.equal(fs.existsSync(chap), false);
+  assert.equal(fs.existsSync(outside), true);
+});
+
+test("draftVideo and resolvePick store artist on audio, chapters on video, and skip invalid thumbnail strings", async (t) => {
   const { m } = setup(t, () => ({
     id: "vid",
     title: "Track",
     duration: 10,
     artist: "The Artist",
     channel: "The Channel",
-    thumbnail: "",
+    thumbnail: "ftp://invalid",
     thumbnails: [{ url: "https://img.test/best.webp" }],
     chapters: CHAPTERS,
     formats: [
@@ -454,4 +540,14 @@ test("draftVideo stores artist only on audio jobs and chapters only on video job
   assert.equal(aud.artist, "The Artist");
   assert.equal(aud.chapters, undefined);
   assert.equal(aud.thumbnail, "https://img.test/best.webp");
+
+  const plAud = m.draftEntry({ id: "vid", url: "http://video.test/watch", title: "Track", duration: 10, thumbnail: "" }, "mp3", "List");
+  await m.resolvePick(plAud, { ctrl: new AbortController() });
+  assert.equal(plAud.artist, "The Artist");
+  assert.equal(plAud.thumbnail, "https://img.test/best.webp");
+
+  const plVid = m.draftEntry({ id: "vid", url: "http://video.test/watch", title: "Track", duration: 10, thumbnail: "" }, "v720", "List");
+  await m.resolvePick(plVid, { ctrl: new AbortController() });
+  assert.equal(plVid.chapters.length, 3);
+  assert.equal(plVid.thumbnail, "https://img.test/best.webp");
 });

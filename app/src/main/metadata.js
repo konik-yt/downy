@@ -46,6 +46,11 @@ function thumbnailUrl(info) {
   return "";
 }
 
+function toTime(v) {
+  if (v == null || v === "" || typeof v === "boolean") return NaN;
+  return Number(v);
+}
+
 // Normalizes yt-dlp chapters to sorted [{ start, end, title }] in seconds.
 function chaptersOf(info) {
   const raw = Array.isArray(info?.chapters) ? info.chapters : [];
@@ -54,10 +59,10 @@ function chaptersOf(info) {
   const parsed = [];
   for (const c of raw) {
     if (!c || typeof c !== "object") continue;
-    const start = Number(c.start_time);
+    const start = toTime(c.start_time);
     if (!Number.isFinite(start) || start < 0) continue;
     const hasEnd = c.end_time != null && c.end_time !== "";
-    const endRaw = hasEnd ? Number(c.end_time) : NaN;
+    const endRaw = hasEnd ? toTime(c.end_time) : NaN;
     if (hasEnd && (!Number.isFinite(endRaw) || endRaw <= start)) continue;
     parsed.push({ start, end: endRaw, title: text(c.title) });
   }
@@ -124,6 +129,7 @@ function imageFormat(buf) {
   if (buf.length >= 12 && buf.toString("ascii", 0, 4) === "RIFF" && buf.toString("ascii", 8, 12) === "WEBP") return "webp";
   if (buf.length >= 6 && (buf.toString("ascii", 0, 6) === "GIF87a" || buf.toString("ascii", 0, 6) === "GIF89a")) return "gif";
   if (buf[0] === 0x42 && buf[1] === 0x4d) return "bmp";
+  if (buf.length >= 12 && buf.toString("ascii", 4, 8) === "ftyp" && /^(avif|avis|mif1)$/.test(buf.toString("ascii", 8, 12))) return "avif";
   return "";
 }
 
@@ -181,6 +187,21 @@ function tagVideoArgs(src, out, { chaptersFile, ext = "" } = {}) {
   return args;
 }
 
+async function readCapped(res, limit) {
+  if (!res.body) return null;
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of res.body) {
+    total += chunk.length;
+    if (total > limit) {
+      res.body.cancel?.().catch(() => {});
+      return null;
+    }
+    chunks.push(chunk);
+  }
+  return total ? Buffer.concat(chunks, total) : null;
+}
+
 // Downloads a thumbnail and converts it to JPEG when the image is not already JPEG or PNG.
 // Never throws for thumbnail errors; only propagates AbortError when `signal` aborts.
 async function fetchCover(url, partsDir, id, { signal, runFfmpeg } = {}) {
@@ -199,13 +220,14 @@ async function fetchCover(url, partsDir, id, { signal, runFfmpeg } = {}) {
       res.body?.cancel().catch(() => {});
       return "";
     }
-    buf = Buffer.from(await res.arrayBuffer());
+    buf = await readCapped(res, MAX_COVER_BYTES);
   } catch (e) {
     if (signal?.aborted) throw new AbortError();
     return "";
   }
-  if (!buf.length || buf.length > MAX_COVER_BYTES) return "";
+  if (!buf || !buf.length) return "";
   const fmt = imageFormat(buf);
+  if (!fmt) return "";
   if (fmt === "jpg" || fmt === "png") {
     const file = path.join(partsDir, `${id}.cover.${fmt}`);
     try {
@@ -217,11 +239,11 @@ async function fetchCover(url, partsDir, id, { signal, runFfmpeg } = {}) {
     }
   }
   if (typeof runFfmpeg !== "function") return "";
-  const raw = path.join(partsDir, `${id}.cover.${fmt || "img"}`);
+  const raw = path.join(partsDir, `${id}.cover.${fmt}`);
   const jpg = path.join(partsDir, `${id}.cover.jpg`);
   try {
     await fs.promises.writeFile(raw, buf);
-    await runFfmpeg(["-i", raw, "-frames:v", "1", "-q:v", "2", jpg]);
+    await runFfmpeg(["-protocol_whitelist", "file", "-i", raw, "-frames:v", "1", "-q:v", "2", jpg]);
     const st = await fs.promises.stat(jpg);
     if (st.size > 0) return jpg;
     removeQuietly(jpg);
