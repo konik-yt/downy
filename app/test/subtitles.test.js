@@ -242,3 +242,28 @@ test("preselect matches legacy synonyms and regional tracks for base codes, pref
   const autoLegacy = tracks({ automatic_captions: { "iw-orig": files("Hebrew (Original)") } });
   assert.deepEqual(preselect(autoLegacy, ["he"]), ["auto:iw"]);
 });
+
+test("remember matches preselect fallback rules for base codes without duplicates", () => {
+  const list = tracks({
+    subtitles: {
+      iw: files("Hebrew"),
+      "en-US": files("English (United States)"),
+    },
+  });
+  // Unticking an auto-ticked fallback track drops the base code.
+  assert.deepEqual(remember(["en", "ja"], list, []), ["ja"]);
+  assert.deepEqual(remember(["he", "ja"], list, []), ["ja"]);
+  // Keeping an auto-ticked fallback track keeps the base code without duplicating the regional/legacy code.
+  assert.deepEqual(remember(["en", "ja"], list, ["en-US"]), ["ja", "en"]);
+  assert.deepEqual(remember(["he", "ja"], list, ["iw"]), ["ja", "he"]);
+  // When an exact track is also offered and the user switches to a regional track, the regional code wins.
+  const both = tracks({
+    subtitles: {
+      en: files("English"),
+      "en-US": files("English (United States)"),
+    },
+  });
+  assert.deepEqual(remember(["en"], both, ["en-US"]), ["en-US"]);
+  // A specific regional code is kept when only a different region is offered.
+  assert.deepEqual(remember(["en-GB"], list, []), ["en-GB"]);
+});

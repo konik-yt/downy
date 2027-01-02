@@ -142,8 +142,17 @@ function preselect(list, langs) {
   return ids;
 }
 
+function matchesLang(trackLang, requested) {
+  if (trackLang === requested) return true;
+  if (typeof requested !== "string" || /[-_]/.test(requested)) return false;
+  const tag = langTag(requested, "mp4");
+  return tag !== "und" && langTag(trackLang, "mp4") === tag;
+}
+
 // The remembered languages after a download. A language this video does not offer stays,
-// so choosing German once still holds on the next video that has it.
+// so choosing German once still holds on the next video that has it. Base codes follow the
+// same synonym and regional fallback rules as preselect(), so unticking removes them and
+// keeping a fallback track does not store a duplicate code.
 function remember(prev, list, pickedIds) {
   const pickedSet = new Set(pickedIds);
   const offered = new Set();
@@ -154,8 +163,34 @@ function remember(prev, list, pickedIds) {
     if (pickedSet.has(t.id)) picked.push(t.lang);
   }
   const out = new Set();
-  for (const l of prev || []) if (!offered.has(l)) out.add(l);
-  for (const l of picked) out.add(l);
+  const renewed = [];
+  const covered = new Set();
+  for (const l of prev || []) {
+    const hasExact = offered.has(l);
+    let anyOffered = hasExact;
+    if (!anyOffered) {
+      for (const lang of offered) {
+        if (matchesLang(lang, l)) {
+          anyOffered = true;
+          break;
+        }
+      }
+    }
+    if (!anyOffered) {
+      out.add(l);
+    } else if (!hasExact) {
+      let matched = false;
+      for (const lang of picked) {
+        if (matchesLang(lang, l)) {
+          matched = true;
+          covered.add(lang);
+        }
+      }
+      if (matched) renewed.push(l);
+    }
+  }
+  for (const lang of renewed) out.add(lang);
+  for (const lang of picked) if (!covered.has(lang)) out.add(lang);
   return [...out];
 }
 
