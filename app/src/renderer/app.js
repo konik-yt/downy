@@ -1820,10 +1820,15 @@ function defaultHint() {
     $("composerHint").classList.add("sch");
     return;
   }
+  const rules = !!state.settings?.folderRules?.length;
   setHint(state.settings?.organize === false
-    ? "YouTube files go into YouTube, other files into Downloads"
-    : "YouTube files are sorted by format, other files go into Downloads");
+    ? `YouTube files go into YouTube, other files ${rules ? "follow your folder rules" : "into Downloads"}`
+    : `YouTube files are sorted by format, other files ${rules ? "follow your folder rules" : "go into Downloads"}`);
 }
+
+// With folder rules, the folder is only known once the server has named the file.
+const fileHint = () => state.scheduleMode ? "Press Enter to add this file to the schedule"
+  : state.settings?.folderRules?.length ? "Press Enter to download this file" : "Press Enter to download this file into Downloads";
 
 // How many links pasted text holds, counted the way the main process splits them: a link inside
 // another one's query or path, like "?u=https://...", is not counted.
@@ -1923,7 +1928,7 @@ async function checkZip(url) {
   const res = await downy.checkFile(url);
   if (req !== zipRequest || $("url").value.trim() !== url) return;
   if (res.ok && res.data) openZip(url, res.data);
-  else if (res.ok) setHint(state.scheduleMode ? "Press Enter to add this file to the schedule" : "Press Enter to download this file into Downloads", false, "arrowDown");
+  else if (res.ok) setHint(fileHint(), false, "arrowDown");
   else setHint(res.error, true, "alert");
 }
 
@@ -2086,6 +2091,7 @@ function subsControl(tracks, picked) {
   box.append(sum, list);
   return box;
 }
+window.subsControl = subsControl;
 
 // The trimmer over the video. The app checks the range, so there is one parser.
 function clipRow() {
@@ -2206,7 +2212,7 @@ function flash(id) {
 const LIMITS = { connections: [1, 32], maxActive: [1, 10] };
 const RATE_UNITS = { KB: 1024, MB: 1048576 };
 // The switches in Settings, each named after its setting.
-const SWITCHES = ["organize", "subtitleFiles", "allNetworks", "limitOn", "confirm", "warnDuplicates", "showOnStart", "closeToTray", "openAtLogin", "notify"];
+const SWITCHES = ["organize", "subtitleFiles", "embedMetadata", "allNetworks", "limitOn", "confirm", "warnDuplicates", "showOnStart", "closeToTray", "openAtLogin", "notify"];
 const formatRateValue = (bytes, unit) => (bytes / RATE_UNITS[unit]).toFixed(2).replace(/\.?0+$/, "");
 
 // The rate typed into a form's speed fields, or null when it is not a number above 0.
@@ -2324,6 +2330,7 @@ function renderSettings() {
     return row;
   }));
   renderTools();
+  renderRules();
 }
 
 // ---------------------------------------------------------------- updates
@@ -2598,6 +2605,7 @@ function wire() {
     $("scheduleBtn").setAttribute("aria-pressed", String(state.scheduleMode));
     defaultHint();
     if (state.picker?.paste) renderPicker(); // its button says Download or Schedule
+    else if (state.picker?.playlist) state.picker.paint?.();
   };
   $("url").addEventListener("input", () => {
     if (state.picker) closePicker();
@@ -2612,7 +2620,7 @@ function wire() {
     else if (isZipLink(text)) checkZip(text);
     else {
       $("url").focus();
-      setHint(state.scheduleMode ? "Press Enter to add this file to the schedule" : "Press Enter to download this file into Downloads", false, "arrowDown");
+      setHint(fileHint(), false, "arrowDown");
     }
   };
   // Text with several links opens the paste picker. One link works as before.
@@ -2756,6 +2764,9 @@ function wire() {
       limitDialog.close();
     } catch {}
   });
+
+  wireRules();
+  closeOnOutsideClick($("ruleDialog"));
 
   const checkDialog = $("checkDialog");
   $("checkForm").addEventListener("submit", (e) => {

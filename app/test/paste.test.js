@@ -7,6 +7,8 @@ const { once } = require("events");
 const { extractUrls, parsePaste, MAX_LINKS } = require("../src/main/grab");
 const { fileServer, randomBytes } = require("./helpers");
 const { manager } = require("./manager-helpers");
+const { Manager } = require("../src/main/manager");
+const { Settings } = require("../src/main/settings");
 
 test("extractUrls finds links on lines, between spaces and commas, and in brackets and lists", () => {
   const text = [
@@ -165,4 +167,25 @@ test("addPasted rejects a list where every link fails, and a quality that does n
   );
   await assert.rejects(m.addPasted([video("aaaaaaaaaaa")], { qualityId: "v9999" }), /quality is not available/);
   assert.equal(m.jobs.size, 0);
+});
+
+test("addPasted remembers lastQuality only when the batch includes videos", async (t) => {
+  const os = require("os");
+  const path = require("path");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "downy-paste-q-"));
+  const dataDir = path.join(root, "data");
+  const settings = new Settings(dataDir);
+  settings.set({ downloadDir: path.join(root, "Downy") });
+  const srv = await fileServer(t, { "/a.bin": { body: randomBytes(1000) } });
+  const m = new Manager({ dataDir, cache: {}, settings });
+  t.after(async () => {
+    await m.shutdown();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  await m.addPasted([video("aaaaaaaaaaa")], { qualityId: "v720", schedule: true });
+  assert.equal(new Settings(dataDir).get().lastQuality, "v720");
+
+  await m.addPasted([{ kind: "file", url: `${srv.base}/a.bin`, name: "a.bin" }], { qualityId: "mp3", schedule: true });
+  assert.equal(new Settings(dataDir).get().lastQuality, "v720");
 });

@@ -15,8 +15,10 @@ const { detectRoutes } = require("./routes");
 const { parseClip, label: clipLabel, estimate: clipEstimate, planStream, split: splitStream } = require("./clip");
 const zip = require("./zip");
 const subtitles = require("./subtitles");
+const metadata = require("./metadata");
 const space = require("./space");
 const { eachLimited } = require("./grab");
+const { ruleDir } = require("./rules");
 const network = require("./network");
 
 const ACTIVE = new Set(["downloading", "merging", "converting"]);
@@ -163,6 +165,21 @@ async function unlinkWithRetry(file) {
   throw lastErr;
 }
 
+async function renameWithRetry(from, to) {
+  let lastErr;
+  for (const wait of [0, 50, 150, 300]) {
+    if (wait) await new Promise((r) => setTimeout(r, wait));
+    try {
+      await fs.promises.rename(from, to);
+      return;
+    } catch (e) {
+      lastErr = e;
+      if (!LOCKED_CODES.has(e.code)) throw e;
+    }
+  }
+  throw lastErr;
+}
+
 // Strips huge base64 payloads from data: URLs and caps stored URL length.
 function cleanImportUrl(url, mime) {
   const s = String(url || "");
@@ -255,13 +272,22 @@ function freshLink(info, st) {
 function videoFields(url, entry, option, clip) {
   const info = entry.info;
   const http = option.streams.length > 0 && option.streams.every((s) => /^https?$/.test(s.protocol));
+  const meta = {};
+  if (option.kind === "video") {
+    const chapters = metadata.chaptersOf(info);
+    if (chapters.length) meta.chapters = chapters;
+  } else {
+    const artist = metadata.artistOf(info);
+    if (artist) meta.artist = artist;
+  }
   return {
-    videoId: info.id, title: info.title || url, thumbnail: info.thumbnail, duration: info.duration || 0,
+    videoId: info.id, title: info.title || url, thumbnail: metadata.thumbnailUrl(info), duration: info.duration || 0,
     height: option.height || null, label: option.label,
     selector: option.selector || option.streams.map((s) => s.formatId).join("+"),
     mode: http ? "segmented" : "ytdlp",
     streams: option.streams.map((s, i) => ({ ...s, path: "", segments: null, index: i })),
     expected: clipEstimate(option.size || 0, clip, info.duration || 0), infoFile: entry.file,
+    ...meta,
   };
 }
 
@@ -750,25 +776,51 @@ class Manager extends EventEmitter {
 
   // A video of a playlist, before Downy has read its formats. `pick` is the quality chosen for the whole
   // list, and run() turns it into streams once the file's turn comes, so adding 200 videos asks YouTube nothing.
-  // `sub` is the folder named after the playlist.
-  draftEntry(entry, qualityId, listTitle) {
+  // `sub` is the folder named after the playlist. `subtitleLangs` holds the languages to look for on its turn.
+  draftEntry(entry, qualityId, listTitle, subtitleLangs) {
     const q = quality(qualityId);
     if (!q) throw new Error("That quality is not available");
-    return {
+    const job = {
       id: crypto.randomUUID().replace(/-/g, "").slice(0, 12), url: entry.url, source: "youtube", videoId: entry.id,
       title: entry.title, thumbnail: entry.thumbnail, duration: entry.duration || 0,
       pick: q.id, sub: listTitle ? safeName(listTitle) : "", kind: q.kind, height: q.height || null, label: q.label, folder: q.folder,
       selector: "", mode: "segmented", streams: [], expected: 0, downloaded: 0, speed: 0, eta: null,
       status: "queued", error: "", filepath: "", created: Date.now(), finished: null,
     };
+    if (q.kind === "video" && Array.isArray(subtitleLangs)) {
+      const langs = subtitles.normalizeLangs(subtitleLangs);
+      if (langs.length) job.subtitleLangs = langs;
+    }
+    return job;
   }
 
   // The videos of a listing whose ids are picked, as one batch that runs one file at a time in the playlist's order.
-  addPlaylist(listing, ids, qualityId) {
+  // opts: { schedule, subtitleLangs }. Without subtitleLangs, the remembered languages from settings are used.
+  addPlaylist(listing, ids, qualityId, opts = {}) {
+    const q = quality(qualityId);
+    if (!q) throw new Error("That quality is not available");
     const wanted = new Set(ids);
-    const drafts = listing.entries.filter((e) => wanted.has(e.id)).map((e) => this.draftEntry(e, qualityId, listing.title));
+    const hasSubs = Array.isArray(opts.subtitleLangs);
+    const cur = this.settings.get();
+    const langs = hasSubs ? opts.subtitleLangs : cur.subtitleLangs;
+    const drafts = listing.entries.filter((e) => wanted.has(e.id)).map((e) => this.draftEntry(e, qualityId, listing.title, langs));
     if (!drafts.length) throw new Error("Pick at least one video");
-    return this.commitBatch(drafts, {}, "one");
+    const res = this.commitBatch(drafts, { schedule: !!opts.schedule }, "one");
+    const patch = {};
+    if (cur.lastQuality !== q.id) patch.lastQuality = q.id;
+    if (hasSubs && q.kind === "video") {
+      const nextLangs = subtitles.normalizeLangs(opts.subtitleLangs);
+      const prevLangs = Array.isArray(cur.subtitleLangs) ? cur.subtitleLangs : [];
+      if (nextLangs.length !== prevLangs.length || nextLangs.some((l, i) => l !== prevLangs[i])) {
+        patch.subtitleLangs = nextLangs;
+      }
+    }
+    if (Object.keys(patch).length) {
+      try {
+        this.settings.set?.(patch);
+      } catch {}
+    }
+    return res;
   }
 
   // Reads the video's formats and fills in what draftVideo() would have. The folder, kind and sub stay as
@@ -779,6 +831,13 @@ class Manager extends EventEmitter {
     const option = pickOption(buildOptions(entry.info), j.pick);
     if (!option) throw new Error("This video has no format for the quality picked");
     Object.assign(j, videoFields(j.url, entry, option, null));
+    if (j.kind === "video" && j.subtitleLangs?.length) {
+      const list = subtitles.tracks(entry.info);
+      const ids = subtitles.preselect(list, j.subtitleLangs);
+      const picked = list.filter((t) => ids.includes(t.id)).map(({ id, key, lang, name, auto }) => ({ id, key, lang, name, auto }));
+      if (picked.length) j.subtitles = picked;
+      else delete j.subtitles;
+    }
     this._touch(j);
     this._indexJob(j);
     this.saveSoon();
@@ -840,6 +899,7 @@ class Manager extends EventEmitter {
       cookies: got.cookies, // commit() moves this into this.cookies
     };
     if (incognito) job.incognito = true;
+    await this.applyRules(job, [url, fallbackUrl, got.info.finalUrl, referrer]);
     return job;
   }
 
@@ -859,9 +919,16 @@ class Manager extends EventEmitter {
     }
   }
 
+  // Gives a file the folder of the first folder rule that fits it. It is settled here, before the confirm
+  // window shows the folder, so changing a rule later doesn't move a file that is already on its way.
+  async applyRules(job, urls) {
+    const dir = await ruleDir(this.settings.get().folderRules, { name: job.filename, urls });
+    if (dir) job.customDir = dir;
+  }
+
   // Imports a download that only the browser could fetch (such as blob:, data:, POST or bot-gated files)
-  // once Chrome finishes saving it, moving it into Downy's Downloads folder.
-  async importFile({ filepath, url = "", filename = "", mime = "", incognito = false }) {
+  // once Chrome finishes saving it, moving it into Downy's Downloads folder or the one a folder rule names.
+  async importFile({ filepath, url = "", fallbackUrl = "", referrer = "", filename = "", mime = "", incognito = false }) {
     if (typeof filepath !== "string" || !filepath.trim() || !path.isAbsolute(filepath)) {
       throw new Error("That file path is not valid");
     }
@@ -913,6 +980,7 @@ class Manager extends EventEmitter {
       status: "done", error: "", filepath: "", created: now, finished: now, resumable: false, mime: String(mime || ""),
     };
     if (incognito) job.incognito = true;
+    await this.applyRules(job, [url, fallbackUrl, referrer]);
     const destDir = this.targetDir(job);
     const sameDir = norm(path.dirname(realSrc)) === norm(await realPath(destDir));
     let dest;
@@ -1001,7 +1069,13 @@ class Manager extends EventEmitter {
       if (r.ok) drafts.push(r.value);
       else failed.push({ name: l.name || l.url, error: r.error });
     }
-    return this._commitChecked(drafts, failed, schedule);
+    const res = this._commitChecked(drafts, failed, schedule);
+    if (videos.length && this.settings.get().lastQuality !== qualityId) {
+      try {
+        this.settings.set?.({ lastQuality: qualityId });
+      } catch {}
+    }
+    return res;
   }
 
   // Adds the links that passed the check as one batch, or says why none did.
@@ -1586,7 +1660,10 @@ class Manager extends EventEmitter {
         dirs.add(path.dirname(st.path));
       }
       if (j.tempDir) dirs.add(j.tempDir);
-      if (j.mode === "ytdlp" && j.status !== "done" && j.status !== "cancelled") bases.push(this.ytdlpBase(j) + ".");
+      if (j.status !== "done" && j.status !== "cancelled") {
+        bases.push(`${j.id}.sub.`, `${j.id}.cover.`, `${j.id}.chapters.`);
+        if (j.mode === "ytdlp") bases.push(this.ytdlpBase(j) + ".");
+      }
       // A finished file sits one to three folders below the download folder it was saved to.
       let up = j.filepath ? path.dirname(j.filepath) : "";
       for (let i = 0; up && i < 3; i++) {
@@ -1667,6 +1744,7 @@ class Manager extends EventEmitter {
         if (j.mode === "ytdlp") await this.runYtdlp(j, rt);
         else await this.runSegmented(j, rt);
         if (j.mode === "segmented") await this.claimPaths((claim) => this.postProcess(j, rt, claim));
+        else if (j.kind !== "file") await this.tagYtdlp(j, rt);
       } catch (e) {
         // Awaited here and not in the catch below, which has to read pausing and cancelling and set the status in one go.
         if (space.isFull(e) && !rt.ctrl.signal.aborted) throw await this.fullError(j, e);
@@ -1823,48 +1901,86 @@ class Manager extends EventEmitter {
     }
     const subs = j.kind === "video" && j.subtitles?.length ? await this.fetchSubtitles(j, rt) : [];
     const embed = subs.length > 0 && !this.settings.get().subtitleFiles;
+    const tagOn = this.settings.get().embedMetadata !== false;
+    const ext = this.extFor(j);
+    const parts = this.partsDir();
+    let cover = "";
+    let chaptersFile = "";
     const media = this.mediaInputs(j);
     const inputs = media.flatMap((i) => (j.clip ? ["-ss", String(i.seek), "-i", i.url] : ["-i", i.url]));
     const cut = j.clip ? ["-t", String(j.clip.end - j.clip.start)] : [];
-    const meta = ["-metadata", `title=${j.title}`, "-metadata", `comment=${j.url}`];
-    const videoArgs = (container, file) => {
+    const meta = metadata.mediaMetaArgs({ title: j.title, url: j.url, artist: j.artist, includeArtist: tagOn && j.kind !== "video" });
+    const videoArgs = (container, file, withChapters) => {
       const mux = embed ? subtitles.muxArgs(subs, media.length, container) : { inputs: [], outputs: [] };
-      const maps = media.length === 2 ? ["-map", "0:v:0", "-map", "1:a:0"] : mux.inputs.length ? ["-map", "0:v:0", "-map", "0:a:0?"] : [];
+      const chapIndex = media.length + (embed ? subs.length : 0);
+      const chap = withChapters && chaptersFile ? { inputs: ["-i", chaptersFile], outputs: ["-map_chapters", String(chapIndex)] } : { inputs: [], outputs: [] };
+      const maps = media.length === 2 ? ["-map", "0:v:0", "-map", "1:a:0"] : (mux.inputs.length || chap.inputs.length) ? ["-map", "0:v:0", "-map", "0:a:0?"] : [];
       const tail = container === "mp4" ? ["-movflags", "+faststart", file] : [file];
-      return [...inputs, ...mux.inputs, ...maps, "-c", "copy", ...mux.outputs, ...cut, ...meta, ...tail];
+      return [...inputs, ...mux.inputs, ...chap.inputs, ...maps, "-c", "copy", ...mux.outputs, ...chap.outputs, ...cut, ...meta, ...tail];
     };
-    let args;
-    if (j.kind === "video") {
-      j.status = "merging";
-      args = videoArgs("mp4", out);
-    } else if (j.kind === "mp3") {
-      j.status = "converting";
-      args = [...inputs, "-vn", "-c:a", "libmp3lame", "-q:a", "0", ...cut, ...meta, out];
-    } else {
-      j.status = "converting";
+    const audioArgs = (useCover) => {
       // Without m4a audio the picker falls back to webm (opus), which an .m4a file cannot hold.
-      const codec = j.streams[0].ext === "m4a" ? ["-c:a", "copy"] : ["-c:a", "aac", "-b:a", "192k"];
-      args = [...inputs, "-vn", ...codec, ...cut, ...meta, out];
-    }
-    j.postProgress = 0;
-    this.changed();
+      const codec = j.kind === "mp3" ? ["-c:a", "libmp3lame", "-q:a", "0"] : j.streams[0].ext === "m4a" ? ["-c:a", "copy"] : ["-c:a", "aac", "-b:a", "192k"];
+      if (useCover && cover) {
+        return [...inputs, "-i", cover, "-map", "0:a:0", "-map", "1:v:0", ...codec, ...metadata.coverArgs(ext), ...cut, ...meta, out];
+      }
+      const id3 = j.kind === "mp3" && tagOn && j.artist ? ["-id3v2_version", "3"] : [];
+      return [...inputs, "-vn", ...codec, ...id3, ...cut, ...meta, out];
+    };
     // A stopped or failed ffmpeg leaves a broken file behind; claim made sure it is ours.
     try {
-      try {
-        await this.ffmpeg(args, j, rt);
-        j.filepath = out;
-      } catch (e) {
-        removeQuietly(out);
-        if (j.kind !== "video" || rt.ctrl.signal.aborted || space.isFull(e)) throw e;
-        // Some codec pairs do not fit in MP4. MKV holds anything.
-        const mkv = claim(out.replace(/\.mp4$/, ".mkv"));
-        try {
-          await this.ffmpeg(videoArgs("mkv", mkv), j, rt);
-        } catch (e2) {
-          removeQuietly(mkv);
-          throw e2;
+      if (tagOn && j.kind === "video" && metadata.canEmbedChapters(ext)) {
+        const text = metadata.ffmetadata(metadata.shiftChapters(j.chapters, j.clip));
+        if (text) {
+          chaptersFile = path.join(parts, `${j.id}.chapters.ffmeta`);
+          try {
+            await fs.promises.writeFile(chaptersFile, text, "utf8");
+          } catch {
+            removeQuietly(chaptersFile);
+            chaptersFile = "";
+          }
         }
-        j.filepath = mkv;
+      } else if (tagOn && j.kind !== "video" && metadata.canEmbedCover(ext) && j.thumbnail) {
+        cover = await metadata.fetchCover(j.thumbnail, parts, j.id, { signal: rt.ctrl.signal, runFfmpeg: (a) => this.ffmpeg(a, j, rt) });
+      }
+      j.status = j.kind === "video" ? "merging" : "converting";
+      j.postProgress = 0;
+      this.changed();
+      const canRetry = (e) => !rt.ctrl.signal.aborted && !space.isFull(e);
+      if (j.kind === "video") {
+        let lastErr;
+        const runVideo = async (container, file, withChapters) => {
+          try {
+            await this.ffmpeg(videoArgs(container, file, withChapters), j, rt);
+            return true;
+          } catch (e) {
+            removeQuietly(file);
+            if (!canRetry(e)) throw e;
+            lastErr = e;
+            return false;
+          }
+        };
+        if (await runVideo("mp4", out, !!chaptersFile)) j.filepath = out;
+        else if (chaptersFile && await runVideo("mp4", out, false)) j.filepath = out;
+        else {
+          // Some codec pairs do not fit in MP4. MKV holds anything.
+          const mkv = claim(out.replace(/\.mp4$/, ".mkv"));
+          if (await runVideo("mkv", mkv, !!chaptersFile)) j.filepath = mkv;
+          else if (chaptersFile && await runVideo("mkv", mkv, false)) j.filepath = mkv;
+          else throw lastErr;
+        }
+      } else {
+        try {
+          await this.ffmpeg(audioArgs(true), j, rt);
+        } catch (e) {
+          removeQuietly(out);
+          if (!cover || !canRetry(e)) throw e;
+          await this.ffmpeg(audioArgs(false), j, rt).catch((e2) => {
+            removeQuietly(out);
+            throw e2;
+          });
+        }
+        j.filepath = out;
       }
       if (subs.length && !embed) {
         const { dir, name } = path.parse(j.filepath);
@@ -1875,6 +1991,69 @@ class Manager extends EventEmitter {
       }
     } finally {
       for (const s of subs) removeQuietly(s.file);
+      removeQuietly(cover);
+      removeQuietly(chaptersFile);
+    }
+  }
+
+  // Adds cover art, artist or shifted chapters to a file yt-dlp already saved.
+  // Any non-abort failure leaves the downloaded file untouched and never fails the download.
+  async tagYtdlp(j, rt) {
+    if (this.settings.get().embedMetadata === false) return;
+    const src = j.filepath;
+    if (!src || !fs.existsSync(src)) return;
+    const ext = path.extname(src).toLowerCase();
+    const parts = this.partsDir();
+    let cover = "";
+    let chaptersFile = "";
+    let tmp = "";
+    try {
+      const replaceWith = async (args) => {
+        tmp = path.join(path.dirname(src), `.${j.id}.tagtmp${ext}`);
+        try {
+          await this.ffmpeg(args(tmp), j, rt);
+          const st = await fs.promises.stat(tmp);
+          if (st.size <= 0) throw new Error("empty output");
+          await renameWithRetry(tmp, src);
+          tmp = "";
+          return true;
+        } catch (e) {
+          await unlinkWithRetry(tmp).catch(() => {});
+          tmp = "";
+          if (rt.ctrl.signal.aborted || e instanceof AbortError) throw new AbortError();
+          return false;
+        }
+      };
+      if (j.kind === "video") {
+        if (!metadata.canEmbedChapters(ext)) return;
+        const text = metadata.ffmetadata(metadata.shiftChapters(j.chapters, j.clip));
+        if (!text) return;
+        chaptersFile = path.join(parts, `${j.id}.chapters.ffmeta`);
+        await fs.promises.writeFile(chaptersFile, text, "utf8");
+        j.status = "merging";
+        j.postProgress = 0;
+        this.changed();
+        await replaceWith((out) => metadata.tagVideoArgs(src, out, { chaptersFile, ext }));
+      } else {
+        if (metadata.canEmbedCover(ext) && j.thumbnail) {
+          cover = await metadata.fetchCover(j.thumbnail, parts, j.id, { signal: rt.ctrl.signal, runFfmpeg: (a) => this.ffmpeg(a, j, rt) });
+        }
+        const artist = j.artist || "";
+        if (!cover && !artist) return;
+        j.status = "converting";
+        j.postProgress = 0;
+        this.changed();
+        const ok = await replaceWith((out) => metadata.tagAudioArgs(src, out, { cover, artist, ext }));
+        if (!ok && cover && artist && !rt.ctrl.signal.aborted) {
+          await replaceWith((out) => metadata.tagAudioArgs(src, out, { artist, ext }));
+        }
+      }
+    } catch (e) {
+      if (rt.ctrl.signal.aborted || e instanceof AbortError) throw new AbortError();
+    } finally {
+      if (tmp) await unlinkWithRetry(tmp).catch(() => {});
+      removeQuietly(cover);
+      removeQuietly(chaptersFile);
     }
   }
 
@@ -2074,13 +2253,15 @@ class Manager extends EventEmitter {
       if (st.path && this.isPartsDir(path.dirname(st.path))) removeQuietly(st.path);
       delete st.headers; // they can hold the browser's cookies and are not needed any more
     }
-    if (j.subtitles?.length) {
+    if (j.subtitles?.length || j.thumbnail || j.chapters?.length) {
       const parts = path.join(this.dataDir, "parts");
       let names = [];
       try {
         names = fs.readdirSync(parts);
       } catch {}
-      for (const n of names) if (n.startsWith(`${j.id}.sub.`)) removeQuietly(path.join(parts, n));
+      for (const n of names) {
+        if (n.startsWith(`${j.id}.sub.`) || n.startsWith(`${j.id}.cover.`) || n.startsWith(`${j.id}.chapters.`)) removeQuietly(path.join(parts, n));
+      }
     }
     if (j.mode !== "ytdlp") return;
     // yt-dlp names its temp files after the output name, so keep those of other unfinished jobs.

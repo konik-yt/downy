@@ -263,6 +263,27 @@ async function unwatch(id) {
   return meta;
 }
 
+async function fileRequest({ url, filename = "", referrer = "", mime = "", incognito = false, fallbackUrl = "" }) {
+  const storeId = await incognitoStore(incognito);
+  const redirected = fallbackUrl && fallbackUrl !== url;
+  const [cookies, fallbackCookies] = await Promise.all([
+    cookieHeader(url, storeId),
+    redirected ? cookieHeader(fallbackUrl, storeId) : "",
+  ]);
+  const body = {
+    url,
+    filename,
+    referrer,
+    mime,
+    cookies,
+    userAgent: navigator.userAgent,
+    acceptLanguage: navigator.languages?.join(",") || navigator.language || "",
+  };
+  if (redirected) Object.assign(body, { fallbackUrl, fallbackCookies });
+  if (incognito) body.incognito = true;
+  return body;
+}
+
 // Returns true when Downy took the download. Chrome keeps it otherwise. When Downy runs
 // but cannot fetch the link itself (a POST form, a single-use link, a bot check, blob: and
 // data: links), Chrome finishes the file and handOver() moves it into Downy.
@@ -293,28 +314,21 @@ async function takeOver(item) {
   let taken = false;
   let alreadyDone = false;
   try {
-    const storeId = await incognitoStore(item.incognito);
-    const redirected = item.finalUrl && item.url && item.finalUrl !== item.url;
-    const [[now], cookies, fallbackCookies] = await Promise.all([
+    const [[now], body] = await Promise.all([
       chrome.downloads.search({ id: item.id }),
-      cookieHeader(url, storeId),
-      redirected ? cookieHeader(item.url, storeId) : "",
+      fileRequest({
+        url,
+        filename: meta.filename,
+        referrer: item.referrer || "",
+        mime: meta.mime,
+        incognito: item.incognito,
+        fallbackUrl: item.url,
+      }),
     ]);
     if (!now || now.state === "complete") {
       alreadyDone = true;
       return false;
     }
-    const body = {
-      url,
-      filename: meta.filename,
-      referrer: item.referrer || "",
-      mime: meta.mime,
-      cookies,
-      userAgent: navigator.userAgent,
-      acceptLanguage: navigator.languages?.join(",") || navigator.language || "",
-    };
-    if (redirected) Object.assign(body, { fallbackUrl: item.url, fallbackCookies });
-    if (item.incognito) body.incognito = true;
     try {
       await call("/api/file", body);
     } catch (err) {
@@ -338,10 +352,13 @@ async function handOver(id) {
   const [item] = await chrome.downloads.search({ id });
   if (!item || !item.filename) return;
   const mime = item.mime || meta.mime || "";
+  const redirected = item.finalUrl && item.url && item.finalUrl !== item.url;
   try {
     await call("/api/import", {
       filepath: item.filename,
       url: safeUrl(item.finalUrl || item.url || meta.url, mime),
+      ...(redirected ? { fallbackUrl: safeUrl(item.url, mime) } : {}),
+      ...(item.referrer ? { referrer: item.referrer } : {}),
       filename: baseName(item.filename) || meta.filename,
       mime,
       ...(item.incognito || meta.incognito ? { incognito: true } : {}),
@@ -378,7 +395,153 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   return true;
 });
 
+// ------------------------------------------------------- Right-click menu
+
+const MENU_ID = "download-with-downy";
+
+function setupMenu() {
+  chrome.contextMenus.remove(MENU_ID, () => {
+    void chrome.runtime.lastError;
+    chrome.contextMenus.create({
+      id: MENU_ID,
+      title: "Download with Downy",
+      contexts: ["link"],
+      targetUrlPatterns: ["http://*/*", "https://*/*"],
+    }, () => {
+      void chrome.runtime.lastError;
+    });
+  });
+}
+
+// Runs inside the page via chrome.scripting.executeScript, so it uses no outer variables.
+function showToast(message) {
+  try {
+    const parent = document.documentElement || document.body;
+    if (!parent) return false;
+    document.querySelector("downy-notice")?.remove();
+    const host = document.createElement("downy-notice");
+    const root = host.attachShadow({ mode: "closed" });
+    const style = document.createElement("style");
+    style.textContent = `
+      :host { all: initial; position: fixed; top: 16px; right: 16px; z-index: 2147483647;
+        font: 13px/1.4 "Segoe UI", system-ui, sans-serif; }
+      .box { display: flex; align-items: flex-start; gap: 10px; max-width: 340px; padding: 10px 12px;
+        background: #fff; color: #1b1f1c; border: 1px solid #e6e8e4; border-left: 3px solid #b42318;
+        border-radius: 8px; box-shadow: 0 8px 28px rgba(0,0,0,.28); }
+      .body { flex: 1; min-width: 0; }
+      .title { font-weight: 600; color: #b42318; margin-bottom: 2px; }
+      .msg { word-break: break-word; }
+      button { border: 0; background: none; color: #66706a; font: inherit; font-weight: 700;
+        cursor: pointer; padding: 0 2px; line-height: 1.2; }
+      button:hover { color: #1b1f1c; }
+      @media (prefers-color-scheme: dark) {
+        .box { background: #0d0c20; color: #f1f0ff; border-color: #24224a; border-left-color: #ff8a7a; }
+        .title { color: #ff8a7a; }
+        button { color: #a6a3c0; }
+        button:hover { color: #f1f0ff; }
+      }
+    `;
+    const box = document.createElement("div");
+    box.className = "box";
+    box.setAttribute("role", "alert");
+    box.setAttribute("aria-live", "assertive");
+    const body = document.createElement("div");
+    body.className = "body";
+    const title = document.createElement("div");
+    title.className = "title";
+    title.textContent = "Downy";
+    const msg = document.createElement("div");
+    msg.className = "msg";
+    msg.textContent = message;
+    body.append(title, msg);
+    const close = document.createElement("button");
+    close.type = "button";
+    close.setAttribute("aria-label", "Dismiss");
+    close.textContent = "×";
+    const timer = setTimeout(() => host.remove(), 6000);
+    close.addEventListener("click", () => {
+      clearTimeout(timer);
+      host.remove();
+    });
+    box.append(body, close);
+    root.append(style, box);
+    parent.append(host);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const validTabId = (tab) => (typeof tab?.id === "number" && tab.id >= 0 ? tab.id : null);
+
+function cleanReferrer(info, tab) {
+  for (const raw of [info.frameUrl, info.pageUrl, tab?.url]) {
+    if (!/^https?:/i.test(raw || "")) continue;
+    try {
+      const u = new URL(raw);
+      u.hash = "";
+      u.username = "";
+      u.password = "";
+      return u.href;
+    } catch {}
+  }
+  return "";
+}
+
+async function showError(tab, message) {
+  const tabId = validTabId(tab);
+  if (tabId !== null) {
+    try {
+      const res = await chrome.scripting.executeScript({ target: { tabId }, func: showToast, args: [message] });
+      if (res?.[0]?.result === true) return;
+    } catch {}
+  }
+  const scope = tabId !== null ? { tabId } : {};
+  try {
+    await chrome.action.setBadgeBackgroundColor({ ...scope, color: "#b42318" });
+    await chrome.action.setBadgeText({ ...scope, text: "!" });
+    await chrome.action.setTitle({ ...scope, title: `Downy: ${message}` });
+  } catch {}
+}
+
+async function clearError(tab) {
+  const tabId = validTabId(tab);
+  const scopes = tabId !== null ? [{ tabId }, {}] : [{}];
+  for (const scope of scopes) {
+    try {
+      await chrome.action.setBadgeText({ ...scope, text: "" });
+      await chrome.action.setTitle({ ...scope, title: "Downy" });
+    } catch {}
+  }
+}
+
+async function downloadLink(info, tab) {
+  const url = info.linkUrl || "";
+  if (!/^https?:/i.test(url)) {
+    await showError(tab, "Downy can only download http and https links.");
+    return false;
+  }
+  const referrer = cleanReferrer(info, tab);
+  const body = await fileRequest({ url, referrer, incognito: !!tab?.incognito });
+  try {
+    await call("/api/file", body);
+  } catch (err) {
+    await showError(tab, err.message || "Downy could not start this download.");
+    return false;
+  }
+  await clearError(tab);
+  return true;
+}
+
+chrome.contextMenus.onClicked.addListener((info, tab) => {
+  if (info.menuItemId !== MENU_ID) return;
+  track(downloadLink(info, tab)).catch(() => {});
+});
+
 // Say hello as soon as Chrome loads the extension, so Downy's setup screen sees it.
-const hello = () => call("/api/status").catch(() => {});
+const hello = () => {
+  setupMenu();
+  call("/api/status").catch(() => {});
+};
 chrome.runtime.onInstalled.addListener(hello);
 chrome.runtime.onStartup.addListener(hello);

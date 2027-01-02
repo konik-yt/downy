@@ -37,7 +37,7 @@ All connections across all downloads share one token bucket for the global speed
 - Runs several downloads at the same time (3 by default) and queues the rest. You can pause and resume one download or all of them.
 - Caps download speed globally in Settings or per download from its row. Changes apply live to running downloads.
 - Schedules downloads for later. The clock button in the composer and the Schedule button in the confirm window add a download to the schedule instead of starting it. In Settings, Schedule, you set a start time, once or every day, and an optional stop time. At the stop time unfinished downloads pause and keep their progress. When the scheduled downloads finish, Downy can sleep or shut down Windows after a 60 second countdown you can cancel. The schedule survives a restart of Downy or Windows. If Downy was closed at the start time, it starts the scheduled downloads when it opens, unless the stop time has passed.
-- Takes over Chrome downloads of any size, with the page's cookies (including incognito when enabled, without saving incognito history to disk) and referrer, so signed-in downloads work. Links that only work inside the browser (such as `blob:`, `data:`, POST, or bot-gated downloads) finish in Chrome and are automatically moved straight into Downy's Downloads folder and recorded in Finished (without opening the confirm window). Chrome keeps downloads untouched when Downy is closed or when the extension popup's switch is turned off. You can also paste any file link into Downy.
+- Takes over Chrome downloads of any size, with the page's cookies (including incognito when enabled, without saving incognito history to disk) and referrer, so signed-in downloads work. Links that only work inside the browser (such as `blob:`, `data:`, POST, or bot-gated downloads) finish in Chrome and are automatically moved straight into Downy's Downloads folder (or the folder a matching folder rule picks) and recorded in Finished (without opening the confirm window). Chrome keeps downloads untouched when Downy is closed or when the extension popup's switch is turned off. You can also right-click any file link in Chrome and choose "Download with Downy" (even when that switch is off) or paste any file link into Downy.
 - Pastes several links at once. Paste multiple links (files, YouTube videos, or a mix) into Downy, or drop a `.txt` file of links, to open a picker with checkboxes, duplicate checks, and a quality picker for any YouTube videos. Picked links run together as one batch and respect Schedule mode.
 - Downloads videos from the sites yt-dlp supports, such as Vimeo, Reddit, X, Dailymotion or YouTube. The extension shows a "Download this video" button when the pointer is over a video, embedded players included. Downy uses yt-dlp only to read the page and list the formats. It downloads plain HTTP streams with its own segmented downloader and joins video and audio with ffmpeg. Formats that come as HLS or DASH fragments go through yt-dlp. On a site yt-dlp doesn't know, no button shows. Downy asks yt-dlp about the page once, with its catch-all "generic" extractor turned off, and gets an answer in about a second. The extension passes the site's cookies to yt-dlp, so videos that need a sign-in work. YouTube never gets cookies, because yt-dlp warns that they can get an account flagged.
 - Asks before each download from Chrome in a small window near the top of the screen. After you pick a quality in the menu on the page, or when Chrome hands over a file, the window shows the file name, the folder and, for a video, the format, and you can change all three. Enter starts the download and Esc cancels it. Turn it off in Settings, Ask before each download.
@@ -57,6 +57,7 @@ All connections across all downloads share one token bucket for the global speed
   Videos\             videos from every other site, sorted the same way
     720p\  1080p\  Best\ ...
   ```
+- Sends files to folders of your choice with folder rules. In Settings, Saving, add a rule for a file type (Archives, Programs, Documents, Video, Audio, Images), for extensions such as `pdf, epub`, or for a website, which covers its subdomains. A website rule matches the download link, the link before a redirect and the page the download was clicked on. The first rule that fits wins, and files without a rule go into Downloads. A folder picked in the confirm window or with `--dir` wins over the rules. If a rule's drive isn't connected, the file goes into Downloads. Videos that go through yt-dlp keep their own folders.
 - Searches the Finished and Failed lists by title, file name, site or folder. Press Ctrl+F to jump to the search and Esc to clear.
 - Lives in the system tray. Closing the window keeps downloads running. Quit from the tray icon.
 - Can start with Windows (Settings, Start with Windows).
@@ -72,11 +73,12 @@ All connections across all downloads share one token bucket for the global speed
   - `src/main/prompt.js` and `src/renderer/prompt.html` are the small window that asks before a download starts.
   - `src/main/installer.js` installs missing tools with winget.
   - `src/main/extension.js` copies the bundled extension into Downy's data folder and tracks whether Chrome has loaded it.
+  - `src/main/rules.js` checks folder rules and matches files to them.
   - `src/main/grab.js` sorts the links the link grabber sends into files by type.
 - `extension/` is the Chrome extension. The installer bundles it.
   - `overlay.js` is the button and the quality menu.
   - `content.js` puts it over the YouTube player, and `video.js` over videos on every other site.
-  - `background.js` talks to Downy and hands Chrome downloads over to it.
+  - `background.js` talks to Downy, hands Chrome downloads over to it, and adds the "Download with Downy" item to link context menus.
   - `popup.html` lists recent downloads and has the link grabber button.
 
 ## Command line (for scripts and AI agents)

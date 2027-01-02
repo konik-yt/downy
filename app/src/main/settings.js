@@ -2,6 +2,8 @@ const fs = require("fs");
 const path = require("path");
 const os = require("os");
 const { EventEmitter } = require("events");
+const { QUALITIES } = require("./formats");
+const { parseRules, savedRules } = require("./rules");
 
 const DEFAULTS = {
   downloadDir: path.join(os.homedir(), "Downloads", "Downy"),
@@ -12,8 +14,11 @@ const DEFAULTS = {
   speedLimit: 5 * 1024 * 1024, // bytes per second, shown when the user turns the limit on
   limitUnit: "MB", // "KB" or "MB", the unit the user picked. Only for display; 1 KB is 1024 bytes
   organize: true, // put files in MP3, M4A, 720p, 1080p ... folders
+  folderRules: [], // folders for files by type, extension or website, see rules.js
   subtitleFiles: false, // save subtitles as .srt files beside the video instead of embedding them
   subtitleLangs: [], // languages picked for earlier videos, ticked again on the next one
+  embedMetadata: true, // add cover art and artist to audio, and chapters to videos
+  lastQuality: "v1080", // quality picked last in the playlist and paste pickers
   showOnStart: true, // bring the window up when the extension starts a download
   closeToTray: true,
   openAtLogin: false,
@@ -27,14 +32,17 @@ const DEFAULTS = {
 
 const LIMITS = { connections: [1, 32], maxActive: [1, 10], speedLimit: [1024, 1024 ** 4] };
 const LIST_MAX = 20; // entries kept in a list setting
-const CHOICES = { theme: ["original", "ice", "rose"], limitUnit: ["KB", "MB"] };
+const CHOICES = { theme: ["original", "ice", "rose"], limitUnit: ["KB", "MB"], lastQuality: QUALITIES.map((q) => q.id) };
 
 // Copies the usable values of raw over base. The rest of base stays.
-function merge(base, raw) {
+// strict throws when folderRules holds a rule that can't work, so set() leaves settings untouched.
+function merge(base, raw, strict = false) {
   const next = { ...base };
   for (const [k, v] of Object.entries(raw || {})) {
     if (!Object.hasOwn(DEFAULTS, k)) continue;
-    if (CHOICES[k]) {
+    if (k === "folderRules") {
+      next.folderRules = strict ? parseRules(v) : savedRules(v);
+    } else if (CHOICES[k]) {
       if (CHOICES[k].includes(v)) next[k] = v;
     } else if (typeof DEFAULTS[k] === "boolean") next[k] = !!v;
     else if (typeof DEFAULTS[k] === "number") {
@@ -70,7 +78,7 @@ class Settings extends EventEmitter {
   }
 
   set(patch) {
-    const next = merge(this.values, patch);
+    const next = merge(this.values, patch, true);
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     fs.writeFileSync(this.file, JSON.stringify(next, null, 2));
     this.values = next;

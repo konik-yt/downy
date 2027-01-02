@@ -441,6 +441,15 @@ if (!app.requestSingleInstanceLock()) {
     if (r.canceled || !r.filePaths[0]) return settings.get();
     return settings.set({ downloadDir: r.filePaths[0] });
   });
+  // The folder for a folder rule, or null when the user closes the dialog.
+  handle("rules:choose-folder", async (current) => {
+    const r = await dialog.showOpenDialog(win, {
+      title: "Choose where to save these files",
+      defaultPath: typeof current === "string" && current ? current : settings.get().downloadDir,
+      properties: ["openDirectory", "createDirectory"],
+    });
+    return r.canceled ? null : r.filePaths[0] || null;
+  });
   handle("tools:recheck", () => {
     tools.resetCache();
     return tools.status();
@@ -488,15 +497,25 @@ if (!app.requestSingleInstanceLock()) {
     if (!list) throw new Error("That is not a YouTube playlist or channel");
     const listing = await cache.listing(list, { fresh: true });
     // Videos Downy already has start unticked.
-    const have = settings.get().warnDuplicates === false ? [] : manager.haveVideos(listing.entries.map((e) => e.id));
-    return { ...listing, qualities: publicQualities(), have };
+    const s = settings.get();
+    const have = s.warnDuplicates === false ? [] : manager.haveVideos(listing.entries.map((e) => e.id));
+    const subtitlePick = subtitles.normalizeLangs(s.subtitleLangs);
+    return {
+      ...listing,
+      qualities: publicQualities(),
+      have,
+      quality: s.lastQuality,
+      subtitleLanguages: subtitles.languageOptions(subtitlePick),
+      subtitlePick,
+    };
   });
-  handle("playlist:download", async (url, ids, qualityId) => {
+  handle("playlist:download", async (url, ids, qualityId, subs, schedule) => {
     const list = playlistUrl(url);
     if (!list) throw new Error("That is not a YouTube playlist or channel");
     if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string")) throw new Error("Pick at least one video");
     if (!quality(qualityId)) throw new Error("Pick a quality first");
-    const { batch } = manager.addPlaylist(await cache.listing(list), ids, qualityId);
+    const validSubs = Array.isArray(subs) && subs.every((x) => typeof x === "string") ? subs : undefined;
+    const { batch } = manager.addPlaylist(await cache.listing(list), ids, qualityId, { subtitleLangs: validSubs, schedule: !!schedule });
     return { batch };
   });
   handle("download", (url, option, clip, subs, schedule) => {
@@ -560,7 +579,7 @@ if (!app.requestSingleInstanceLock()) {
       const owned = manager.haveUrls(entries.filter((e) => e.kind === "file").map((e) => e.url));
       have = entries.filter((e) => (e.kind === "video" ? videos.has(e.videoId) : owned.has(e.url))).map((e) => e.id);
     }
-    return { entries, hasVideos, hasFiles, qualities: hasVideos ? publicQualities() : [], have };
+    return { entries, hasVideos, hasFiles, qualities: hasVideos ? publicQualities() : [], have, quality: settings.get().lastQuality };
   });
   // The links picked in the paste picker, in the pasted order. qualityId is for the YouTube videos among them.
   handle("paste:download", async (items, qualityId, schedule) => {
