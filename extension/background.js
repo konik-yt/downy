@@ -412,65 +412,88 @@ function setupMenu() {
 
 // Runs inside the page via chrome.scripting.executeScript, so it uses no outer variables.
 function showToast(message) {
-  document.querySelector("downy-notice")?.remove();
-  const host = document.createElement("downy-notice");
-  const root = host.attachShadow({ mode: "closed" });
-  const style = document.createElement("style");
-  style.textContent = `
-    :host { all: initial; position: fixed; top: 16px; right: 16px; z-index: 2147483647;
-      font: 13px/1.4 "Segoe UI", system-ui, sans-serif; }
-    .box { display: flex; align-items: flex-start; gap: 10px; max-width: 340px; padding: 10px 12px;
-      background: #fff; color: #1b1f1c; border: 1px solid #e6e8e4; border-left: 3px solid #b42318;
-      border-radius: 8px; box-shadow: 0 8px 28px rgba(0,0,0,.28); }
-    .body { flex: 1; min-width: 0; }
-    .title { font-weight: 600; color: #b42318; margin-bottom: 2px; }
-    .msg { word-break: break-word; }
-    button { border: 0; background: none; color: #66706a; font: inherit; font-weight: 700;
-      cursor: pointer; padding: 0 2px; line-height: 1.2; }
-    button:hover { color: #1b1f1c; }
-    @media (prefers-color-scheme: dark) {
-      .box { background: #0d0c20; color: #f1f0ff; border-color: #24224a; border-left-color: #ff8a7a; }
-      .title { color: #ff8a7a; }
-      button { color: #a6a3c0; }
-      button:hover { color: #f1f0ff; }
-    }
-  `;
-  const box = document.createElement("div");
-  box.className = "box";
-  box.setAttribute("role", "alert");
-  box.setAttribute("aria-live", "assertive");
-  const body = document.createElement("div");
-  body.className = "body";
-  const title = document.createElement("div");
-  title.className = "title";
-  title.textContent = "Downy";
-  const msg = document.createElement("div");
-  msg.className = "msg";
-  msg.textContent = message;
-  body.append(title, msg);
-  const close = document.createElement("button");
-  close.type = "button";
-  close.setAttribute("aria-label", "Dismiss");
-  close.textContent = "×";
-  const timer = setTimeout(() => host.remove(), 6000);
-  close.addEventListener("click", () => {
-    clearTimeout(timer);
-    host.remove();
-  });
-  box.append(body, close);
-  root.append(style, box);
-  (document.documentElement || document.body).append(host);
+  try {
+    const parent = document.documentElement || document.body;
+    if (!parent) return false;
+    document.querySelector("downy-notice")?.remove();
+    const host = document.createElement("downy-notice");
+    const root = host.attachShadow({ mode: "closed" });
+    const style = document.createElement("style");
+    style.textContent = `
+      :host { all: initial; position: fixed; top: 16px; right: 16px; z-index: 2147483647;
+        font: 13px/1.4 "Segoe UI", system-ui, sans-serif; }
+      .box { display: flex; align-items: flex-start; gap: 10px; max-width: 340px; padding: 10px 12px;
+        background: #fff; color: #1b1f1c; border: 1px solid #e6e8e4; border-left: 3px solid #b42318;
+        border-radius: 8px; box-shadow: 0 8px 28px rgba(0,0,0,.28); }
+      .body { flex: 1; min-width: 0; }
+      .title { font-weight: 600; color: #b42318; margin-bottom: 2px; }
+      .msg { word-break: break-word; }
+      button { border: 0; background: none; color: #66706a; font: inherit; font-weight: 700;
+        cursor: pointer; padding: 0 2px; line-height: 1.2; }
+      button:hover { color: #1b1f1c; }
+      @media (prefers-color-scheme: dark) {
+        .box { background: #0d0c20; color: #f1f0ff; border-color: #24224a; border-left-color: #ff8a7a; }
+        .title { color: #ff8a7a; }
+        button { color: #a6a3c0; }
+        button:hover { color: #f1f0ff; }
+      }
+    `;
+    const box = document.createElement("div");
+    box.className = "box";
+    box.setAttribute("role", "alert");
+    box.setAttribute("aria-live", "assertive");
+    const body = document.createElement("div");
+    body.className = "body";
+    const title = document.createElement("div");
+    title.className = "title";
+    title.textContent = "Downy";
+    const msg = document.createElement("div");
+    msg.className = "msg";
+    msg.textContent = message;
+    body.append(title, msg);
+    const close = document.createElement("button");
+    close.type = "button";
+    close.setAttribute("aria-label", "Dismiss");
+    close.textContent = "×";
+    const timer = setTimeout(() => host.remove(), 6000);
+    close.addEventListener("click", () => {
+      clearTimeout(timer);
+      host.remove();
+    });
+    box.append(body, close);
+    root.append(style, box);
+    parent.append(host);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const validTabId = (tab) => (typeof tab?.id === "number" && tab.id >= 0 ? tab.id : null);
+
+function cleanReferrer(info, tab) {
+  for (const raw of [info.frameUrl, info.pageUrl, tab?.url]) {
+    if (!/^https?:/i.test(raw || "")) continue;
+    try {
+      const u = new URL(raw);
+      u.hash = "";
+      u.username = "";
+      u.password = "";
+      return u.href;
+    } catch {}
+  }
+  return "";
 }
 
 async function showError(tab, message) {
-  const tabId = tab?.id;
-  if (typeof tabId === "number") {
+  const tabId = validTabId(tab);
+  if (tabId !== null) {
     try {
-      await chrome.scripting.executeScript({ target: { tabId }, func: showToast, args: [message] });
-      return;
+      const res = await chrome.scripting.executeScript({ target: { tabId }, func: showToast, args: [message] });
+      if (res?.[0]?.result === true) return;
     } catch {}
   }
-  const scope = typeof tabId === "number" ? { tabId } : {};
+  const scope = tabId !== null ? { tabId } : {};
   try {
     await chrome.action.setBadgeBackgroundColor({ ...scope, color: "#b42318" });
     await chrome.action.setBadgeText({ ...scope, text: "!" });
@@ -479,12 +502,14 @@ async function showError(tab, message) {
 }
 
 async function clearError(tab) {
-  const tabId = tab?.id;
-  const scope = typeof tabId === "number" ? { tabId } : {};
-  try {
-    await chrome.action.setBadgeText({ ...scope, text: "" });
-    await chrome.action.setTitle({ ...scope, title: "Downy" });
-  } catch {}
+  const tabId = validTabId(tab);
+  const scopes = tabId !== null ? [{ tabId }, {}] : [{}];
+  for (const scope of scopes) {
+    try {
+      await chrome.action.setBadgeText({ ...scope, text: "" });
+      await chrome.action.setTitle({ ...scope, title: "Downy" });
+    } catch {}
+  }
 }
 
 async function downloadLink(info, tab) {
@@ -493,7 +518,7 @@ async function downloadLink(info, tab) {
     await showError(tab, "Downy can only download http and https links.");
     return false;
   }
-  const referrer = [info.frameUrl, info.pageUrl, tab?.url].find((u) => /^https?:/i.test(u || "")) || "";
+  const referrer = cleanReferrer(info, tab);
   const body = await fileRequest({ url, referrer, incognito: !!tab?.incognito });
   try {
     await call("/api/file", body);
