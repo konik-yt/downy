@@ -35,7 +35,7 @@ const LIVE = new Set(["downloading", "merging", "converting"]);
 const FAILED = new Set(["error", "cancelled"]);
 // Files that can be picked for a batch: waiting, paused and failed ones.
 const PICKABLE = new Set(["queued", "paused", "error"]);
-const isActive = (d) => LIVE.has(d.status) || d.status === "queued" || d.status === "paused" || d.status === "scheduled";
+const isActive = (d) => LIVE.has(d.status) || d.status === "queued" || d.status === "paused" || d.status === "scheduled" || d.status === "offline";
 const TABS = [
   { id: "downloads", label: "Downloads", tone: "live" },
   { id: "done", label: "Finished", tone: "" },
@@ -290,7 +290,7 @@ const FMT_SHORT_OTHER_YEAR = new Intl.DateTimeFormat([], { day: "numeric", month
 const byOrder = (a, b) => (a.order ?? a.created) - (b.order ?? b.created) || a.created - b.created;
 // Running and paused files get a row with the segment bar. Waiting, finished and failed ones a 46px row.
 // Files in a batch are short lines inside their batch.
-const isFull = (d) => LIVE.has(d.status) || d.status === "paused";
+const isFull = (d) => LIVE.has(d.status) || d.status === "paused" || d.status === "offline";
 
 // A section with more than CAP_OVER rows shows CAP_SHOW of them until the user asks for the rest.
 const CAP_OVER = 12;
@@ -350,6 +350,7 @@ function snapshot() {
   const live = [];
   const running = [];
   const queued = [];
+  const offline = [];
   const paused = [];
   const scheduled = [];
   const done = [];
@@ -375,6 +376,9 @@ function snapshot() {
     } else if (st === "queued") {
       queued.push(d);
       activeCount++;
+    } else if (st === "offline") {
+      offline.push(d);
+      activeCount++;
     } else if (st === "paused") {
       paused.push(d);
       activeCount++;
@@ -383,7 +387,7 @@ function snapshot() {
       activeCount++;
     }
   }
-  return { live, running, queued, paused, scheduled, done, failed, todayDone, activeCount };
+  return { live, running, queued, offline, paused, scheduled, done, failed, todayDone, activeCount };
 }
 
 // The view of the main column: "busy" and "idle" are the Downloads tab with or without files to run.
@@ -435,7 +439,7 @@ function groups(view, snap) {
   if (view === "busy") {
     // One list, no headings: running batches, running and paused files, waiting files, scheduled files, then what failed.
     const fullItems = snap
-      ? [...snap.live, ...snap.paused].filter((d) => !d.batch).sort(byOrder)
+      ? [...snap.live, ...snap.offline, ...snap.paused].filter((d) => !d.batch).sort(byOrder)
       : state.downloads.filter((d) => !d.batch && isFull(d)).sort(byOrder);
     const waitItems = (snap ? snap.queued : state.downloads.filter((d) => d.status === "queued")).filter((d) => !d.batch).sort(byOrder);
     const schItems = (snap ? snap.scheduled : state.downloads.filter((d) => d.status === "scheduled")).filter((d) => !d.batch).sort(byOrder);
@@ -496,7 +500,7 @@ function buildBatches() {
   const batches = [];
   for (const b of map.values()) {
     b.files.sort((x, y) => x.batchIndex - y.batchIndex);
-    let saved = 0, failed = 0, cancelled = 0, waiting = 0, paused = 0, scheduled = 0;
+    let saved = 0, failed = 0, cancelled = 0, waiting = 0, offline = 0, paused = 0, scheduled = 0;
     const live = [];
     let next = null;
     const mode = b.files[0].batchMode === "all" ? "all" : "one";
@@ -509,7 +513,8 @@ function buildBatches() {
       else if (st === "queued") {
         waiting++;
         if (mode === "one" && !next) next = d;
-      } else if (st === "paused") paused++;
+      } else if (st === "offline") offline++;
+      else if (st === "paused") paused++;
       else if (st === "scheduled") scheduled++;
       else if (LIVE.has(st)) live.push(d);
     }
@@ -517,11 +522,12 @@ function buildBatches() {
     b.failed = failed;
     b.cancelled = cancelled;
     b.waiting = waiting;
+    b.offline = offline;
     b.paused = paused;
     b.scheduled = scheduled;
     b.live = live;
     b.mode = mode;
-    b.state = live.length || waiting ? "running" : paused ? "paused" : scheduled ? "scheduled" : "finished";
+    b.state = live.length ? "running" : offline ? "offline" : waiting ? "running" : paused ? "paused" : scheduled ? "scheduled" : "finished";
     const { label, cut } = batchName(b.files);
     b.label = label;
     b.short = (d) => (cut ? d.title.slice(cut) : d.title);
@@ -744,11 +750,12 @@ function shortWhen(ts) {
 function renderStatus(view, est, snap) {
   const live = snap.live;
   const waiting = snap.queued;
+  const offline = snap.offline;
   const paused = snap.paused;
   const scheduled = snap.scheduled;
-  if (live.length || waiting.length) {
+  if (live.length || waiting.length || offline.length) {
     if (!state.run || state.run.over) state.run = { ids: new Set(), over: false };
-    for (const d of [...live, ...waiting]) state.run.ids.add(d.id);
+    for (const d of [...live, ...waiting, ...offline]) state.run.ids.add(d.id);
   } else if (state.run && !state.run.over) state.run.over = isOver(state.run);
 
   const box = $("status");
@@ -756,7 +763,7 @@ function renderStatus(view, est, snap) {
   if (view !== "busy") return;
 
   // Failed files leave the bar. They have their own line in the list.
-  const rank = { done: 0, downloading: 1, merging: 1, converting: 1, paused: 2, queued: 3, scheduled: 4 };
+  const rank = { done: 0, downloading: 1, merging: 1, converting: 1, offline: 2, paused: 2, queued: 3, scheduled: 4 };
   const startOf = (d) => est.starts.get(d.id) ?? Infinity;
   const bar = state.downloads.filter((d) => d.status in rank && (isActive(d) || state.run?.ids.has(d.id)))
     .sort((a, b) => rank[a.status] - rank[b.status] || startOf(a) - startOf(b) || byOrder(a, b));
@@ -771,6 +778,9 @@ function renderStatus(view, est, snap) {
     label = `Downloading ${live.length} of ${files(bar.length)}`;
     big = est.done != null ? `About ${span(est.done)} left`
       : live.every((d) => d.status !== "downloading") ? "Finishing up" : "Starting";
+  } else if (offline.length) {
+    label = `${files(offline.length)} waiting for connection`;
+    big = "Waiting for connection";
   } else if (waiting.length) {
     label = `${files(waiting.length)} waiting`;
     big = "Starting";
@@ -781,7 +791,7 @@ function renderStatus(view, est, snap) {
     label = `${files(scheduled.length)} scheduled`;
     big = scheduleWhen();
   }
-  box.dataset.state = live.length || waiting.length ? "running" : paused.length ? "paused" : "scheduled";
+  box.dataset.state = live.length ? "running" : offline.length ? "offline" : waiting.length ? "running" : paused.length ? "paused" : "scheduled";
   $("statusLabel").textContent = label;
   if ($("statusBig").textContent !== big) $("statusBig").textContent = big;
   const sub = [];
@@ -790,11 +800,12 @@ function renderStatus(view, est, snap) {
       ? `${size(state.speed)}/s, limit ${size(state.settings.speedLimit)}/s`
       : `${size(state.speed)}/s`);
   }
+  if (offline.length && live.length) sub.push(`${offline.length} waiting for connection`);
   if (togo) sub.push(`${some ? "at least " : ""}${size(togo)} to go`);
   $("statusSub").textContent = sub.join(", ");
 
   const act = $("statusAct");
-  const running = live.length || waiting.length;
+  const running = live.length || waiting.length || offline.length;
   act.hidden = !running && !paused.length;
   if (!act.hidden) {
     const sig = running ? "pause" : "resume";
@@ -819,7 +830,7 @@ function renderStatus(view, est, snap) {
 // A run the user paused goes on when it resumes, so it is not over yet. Neither is one with nothing saved or failed.
 function isOver(run) {
   const list = state.downloads.filter((d) => run.ids.has(d.id));
-  return !list.some((d) => d.status === "paused") && list.some((d) => d.status === "done" || d.status === "error");
+  return !list.some((d) => d.status === "paused" || d.status === "offline") && list.some((d) => d.status === "done" || d.status === "error");
 }
 
 // A pixel bar with one block per file, each as wide as its file is big. A running
@@ -836,13 +847,13 @@ function renderStrip(bar, list) {
   const avg = sizes.length ? sizes.reduce((a, b) => a + b, 0) / sizes.length : 1;
   list.forEach((d, k) => {
     const block = bar.children[k];
-    const cls = d.status === "done" ? "ok" : d.status === "error" ? "bad" : d.status === "cancelled" ? "off" : LIVE.has(d.status) ? "now" : d.status === "paused" ? "held" : "";
+    const cls = d.status === "done" ? "ok" : d.status === "error" ? "bad" : d.status === "cancelled" ? "off" : LIVE.has(d.status) ? "now" : d.status === "paused" || d.status === "offline" ? "held" : "";
     if (block.className !== cls) {
       block.className = cls;
       block.replaceChildren(...(cls === "now" || cls === "held" ? [el("b")] : []));
     }
     block.style.flexGrow = String((d.expected || avg) / avg);
-    if (cls === "now" || cls === "held") block.firstChild.style.width = `${Math.round((d.status === "downloading" || d.status === "paused" ? d.progress : 1) * 100)}%`;
+    if (cls === "now" || cls === "held") block.firstChild.style.width = `${Math.round((d.status === "downloading" || d.status === "paused" || d.status === "offline" ? d.progress : 1) * 100)}%`;
     block.title = d.title;
   });
 }
@@ -941,7 +952,7 @@ function renderFoot(view, snap, gs) {
   const today = snap.todayDone;
   const pickable = !state.select ? gs.flatMap((g) => g.items).filter(canPick) : [];
   // With files running, Resume all is not on the status, so paused files get it here.
-  const running = snap.live.length > 0 || snap.queued.length > 0;
+  const running = snap.live.length > 0 || snap.queued.length > 0 || snap.offline.length > 0;
   const paused = running && !state.select ? snap.paused.length : 0;
   foot.hidden = !today.length && pickable.length < 2 && !paused;
   if (foot.hidden) return;
@@ -1264,6 +1275,7 @@ function statusLine(d) {
   const pct = Math.floor(d.progress * 100);
   switch (d.status) {
     case "queued": return ["loader", "Waiting for a free slot"];
+    case "offline": return ["wifiOff", "Waiting for connection"];
     case "scheduled": return ["hourglass", scheduleWhen()];
     case "downloading": return ["arrowDown", d.expected ? `${size(d.downloaded)} of ${size(d.expected)}` : `${size(d.downloaded)} so far`];
     case "paused": return ["pause", d.kind === "file" && d.resumable === false ? "Paused. This server cannot resume, so it starts over" : `Paused at ${pct}%`];
@@ -1286,6 +1298,10 @@ function rowDetails(d) {
     parts.push(`${Math.floor(d.progress * 100)}%`);
   }
   if (d.status === "paused" && !(d.kind === "file" && d.resumable === false)) parts.push("Resumes where it stopped");
+  if (d.status === "offline") {
+    parts.push(`${Math.floor(d.progress * 100)}%`);
+    parts.push(d.kind === "file" && d.resumable === false ? "This server cannot resume, so it starts over" : "Continues automatically when the connection returns");
+  }
   if (d.limit) parts.push(`Limited to ${size(d.limit)}/s`);
   return parts.join(", ");
 }
@@ -1519,6 +1535,11 @@ function renderActions(r, d) {
     a.push(actionButton("Pause", "pause", () => call(downy.pause, id)));
     a.push(actionButton("Limit speed", "gauge", () => openLimitDialog(id)));
     a.push(actionButton("Cancel download", "x", () => call(downy.cancel, id), "danger"));
+  } else if (d.status === "offline") {
+    a.push(actionButton("Pause", "pause", () => call(downy.pause, id)));
+    a.push(actionButton("Limit speed", "gauge", () => openLimitDialog(id)));
+    a.push(actionButton("Cancel download", "x", () => call(downy.cancel, id), "danger"));
+    a.push(actionButton("Remove from list", "trash", () => call(downy.remove, id), "danger"));
   } else if (d.status === "paused") {
     a.push(actionButton("Resume", "play", () => call(downy.resume, id)));
     a.push(actionButton("Limit speed", "gauge", () => openLimitDialog(id)));
@@ -1553,7 +1574,7 @@ function renderBar(r, d) {
   }
   const post = d.status === "merging" || d.status === "converting";
   bar.classList.toggle("post", post);
-  bar.classList.toggle("paused", d.status === "paused");
+  bar.classList.toggle("paused", d.status === "paused" || d.status === "offline");
   bar.classList.toggle("wait", !!d.indeterminate);
   const segs = post ? [{ s: 0, e: 1, p: d.postProgress || 0, live: true }]
     : d.segments.length ? d.segments : [{ s: 0, e: 1, p: d.progress, live: false }];
@@ -1622,6 +1643,8 @@ function updateBatchRow(c, b, est) {
     rate.push(el("b", "", speed ? `${size(speed)}/s` : b.live.length ? "Connecting" : "Waiting"));
     const pos = b.mode === "one" && b.live.length === 1 ? `file ${state.batchPos.get(b.live[0].id).k} of ${n}` : `${through} of ${n} done`;
     rate.push(el("span", "", left != null ? `${span(left)} left, ${pos}` : pos));
+  } else if (b.state === "offline") {
+    rate.push(el("span", "held", `Waiting for connection, ${through} of ${n} done`));
   } else if (b.state === "paused") {
     rate.push(el("span", "held", `Paused, ${through} of ${n} through`));
   } else if (b.state === "scheduled") {
@@ -1635,7 +1658,7 @@ function updateBatchRow(c, b, est) {
 
   // With one file in progress the bar is that file's connections, like a running row.
   // Otherwise it has a block per file.
-  const going = b.files.filter((d) => LIVE.has(d.status) || (d.status === "paused" && d.progress > 0));
+  const going = b.files.filter((d) => LIVE.has(d.status) || ((d.status === "paused" || d.status === "offline") && d.progress > 0));
   if (b.state !== "finished" && going.length === 1) renderBar(c, going[0]);
   else {
     renderStrip(c.bar, b.files);
@@ -1644,7 +1667,7 @@ function updateBatchRow(c, b, est) {
   }
 
   const acts = [];
-  if (b.state === "running") {
+  if (b.state === "running" || b.state === "offline") {
     acts.push(["Pause batch", "pause", "", () => call(downy.pauseBatch, b.id)]);
     acts.push(["Cancel batch", "x", "danger", () => call(downy.cancelBatch, b.id)]);
   } else if (b.state === "paused") {

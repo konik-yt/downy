@@ -29,6 +29,7 @@ const RATE_MULTIPLIERS = Object.freeze({
 
 const VALID_STATUSES = new Set([
   "queued",
+  "offline",
   "scheduled",
   "downloading",
   "merging",

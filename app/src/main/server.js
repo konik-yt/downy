@@ -207,7 +207,7 @@ function startServer({ manager, cache, settings, tools, prompts, actions, token,
         }
         case "/api/cli/pause": {
           if (data.all === true) {
-            const targets = [...manager.jobs.values()].filter((j) => j.status === "queued" || j.status === "downloading");
+            const targets = [...manager.jobs.values()].filter((j) => j.status === "queued" || j.status === "downloading" || j.status === "offline");
             const rts = targets.map((j) => manager.runtime.get(j.id)).filter(Boolean);
             manager.pauseAll();
             await Promise.all(rts.map((rt) => waitRuntime(rt)));

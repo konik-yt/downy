@@ -21,6 +21,7 @@ function savedWhen(ts, now = Date.now()) {
 function liveState(d) {
   if (d.status === "downloading") return `${Math.round((d.progress || 0) * 100)}% done`;
   if (d.status === "paused") return "paused";
+  if (d.status === "offline") return "waiting for connection";
   if (d.status === "scheduled") return "on the schedule";
   if (d.status === "queued") return "waiting in line";
   return "almost done"; // merging or converting
