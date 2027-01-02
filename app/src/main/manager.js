@@ -15,6 +15,7 @@ const { detectRoutes } = require("./routes");
 const { parseClip, label: clipLabel, estimate: clipEstimate, planStream, split: splitStream } = require("./clip");
 const zip = require("./zip");
 const subtitles = require("./subtitles");
+const metadata = require("./metadata");
 const space = require("./space");
 const { eachLimited } = require("./grab");
 
@@ -160,6 +161,21 @@ async function unlinkWithRetry(file) {
   throw lastErr;
 }
 
+async function renameWithRetry(from, to) {
+  let lastErr;
+  for (const wait of [0, 50, 150, 300]) {
+    if (wait) await new Promise((r) => setTimeout(r, wait));
+    try {
+      await fs.promises.rename(from, to);
+      return;
+    } catch (e) {
+      lastErr = e;
+      if (!LOCKED_CODES.has(e.code)) throw e;
+    }
+  }
+  throw lastErr;
+}
+
 // Strips huge base64 payloads from data: URLs and caps stored URL length.
 function cleanImportUrl(url, mime) {
   const s = String(url || "");
@@ -252,13 +268,22 @@ function freshLink(info, st) {
 function videoFields(url, entry, option, clip) {
   const info = entry.info;
   const http = option.streams.length > 0 && option.streams.every((s) => /^https?$/.test(s.protocol));
+  const meta = {};
+  if (option.kind === "video") {
+    const chapters = metadata.chaptersOf(info);
+    if (chapters.length) meta.chapters = chapters;
+  } else {
+    const artist = metadata.artistOf(info);
+    if (artist) meta.artist = artist;
+  }
   return {
-    videoId: info.id, title: info.title || url, thumbnail: info.thumbnail, duration: info.duration || 0,
+    videoId: info.id, title: info.title || url, thumbnail: metadata.thumbnailUrl(info), duration: info.duration || 0,
     height: option.height || null, label: option.label,
     selector: option.selector || option.streams.map((s) => s.formatId).join("+"),
     mode: http ? "segmented" : "ytdlp",
     streams: option.streams.map((s, i) => ({ ...s, path: "", segments: null, index: i })),
     expected: clipEstimate(option.size || 0, clip, info.duration || 0), infoFile: entry.file,
+    ...meta,
   };
 }
 
@@ -1484,7 +1509,10 @@ class Manager extends EventEmitter {
         dirs.add(path.dirname(st.path));
       }
       if (j.tempDir) dirs.add(j.tempDir);
-      if (j.mode === "ytdlp" && j.status !== "done" && j.status !== "cancelled") bases.push(this.ytdlpBase(j) + ".");
+      if (j.status !== "done" && j.status !== "cancelled") {
+        bases.push(`${j.id}.sub.`, `${j.id}.cover.`, `${j.id}.chapters.`);
+        if (j.mode === "ytdlp") bases.push(this.ytdlpBase(j) + ".");
+      }
       // A finished file sits one to three folders below the download folder it was saved to.
       let up = j.filepath ? path.dirname(j.filepath) : "";
       for (let i = 0; up && i < 3; i++) {
@@ -1565,6 +1593,7 @@ class Manager extends EventEmitter {
         if (j.mode === "ytdlp") await this.runYtdlp(j, rt);
         else await this.runSegmented(j, rt);
         if (j.mode === "segmented") await this.claimPaths((claim) => this.postProcess(j, rt, claim));
+        else if (j.kind !== "file") await this.tagYtdlp(j, rt);
       } catch (e) {
         // Awaited here and not in the catch below, which has to read pausing and cancelling and set the status in one go.
         throw space.isFull(e) && !rt.ctrl.signal.aborted ? await this.fullError(j, e) : e;
@@ -1702,48 +1731,86 @@ class Manager extends EventEmitter {
     }
     const subs = j.kind === "video" && j.subtitles?.length ? await this.fetchSubtitles(j, rt) : [];
     const embed = subs.length > 0 && !this.settings.get().subtitleFiles;
+    const tagOn = this.settings.get().embedMetadata !== false;
+    const ext = this.extFor(j);
+    const parts = this.partsDir();
+    let cover = "";
+    let chaptersFile = "";
     const media = this.mediaInputs(j);
     const inputs = media.flatMap((i) => (j.clip ? ["-ss", String(i.seek), "-i", i.url] : ["-i", i.url]));
     const cut = j.clip ? ["-t", String(j.clip.end - j.clip.start)] : [];
-    const meta = ["-metadata", `title=${j.title}`, "-metadata", `comment=${j.url}`];
-    const videoArgs = (container, file) => {
+    const meta = metadata.mediaMetaArgs({ title: j.title, url: j.url, artist: j.artist, includeArtist: tagOn && j.kind !== "video" });
+    const videoArgs = (container, file, withChapters) => {
       const mux = embed ? subtitles.muxArgs(subs, media.length, container) : { inputs: [], outputs: [] };
-      const maps = media.length === 2 ? ["-map", "0:v:0", "-map", "1:a:0"] : mux.inputs.length ? ["-map", "0:v:0", "-map", "0:a:0?"] : [];
+      const chapIndex = media.length + (embed ? subs.length : 0);
+      const chap = withChapters && chaptersFile ? { inputs: ["-i", chaptersFile], outputs: ["-map_chapters", String(chapIndex)] } : { inputs: [], outputs: [] };
+      const maps = media.length === 2 ? ["-map", "0:v:0", "-map", "1:a:0"] : (mux.inputs.length || chap.inputs.length) ? ["-map", "0:v:0", "-map", "0:a:0?"] : [];
       const tail = container === "mp4" ? ["-movflags", "+faststart", file] : [file];
-      return [...inputs, ...mux.inputs, ...maps, "-c", "copy", ...mux.outputs, ...cut, ...meta, ...tail];
+      return [...inputs, ...mux.inputs, ...chap.inputs, ...maps, "-c", "copy", ...mux.outputs, ...chap.outputs, ...cut, ...meta, ...tail];
     };
-    let args;
-    if (j.kind === "video") {
-      j.status = "merging";
-      args = videoArgs("mp4", out);
-    } else if (j.kind === "mp3") {
-      j.status = "converting";
-      args = [...inputs, "-vn", "-c:a", "libmp3lame", "-q:a", "0", ...cut, ...meta, out];
-    } else {
-      j.status = "converting";
+    const audioArgs = (useCover) => {
       // Without m4a audio the picker falls back to webm (opus), which an .m4a file cannot hold.
-      const codec = j.streams[0].ext === "m4a" ? ["-c:a", "copy"] : ["-c:a", "aac", "-b:a", "192k"];
-      args = [...inputs, "-vn", ...codec, ...cut, ...meta, out];
-    }
-    j.postProgress = 0;
-    this.changed();
+      const codec = j.kind === "mp3" ? ["-c:a", "libmp3lame", "-q:a", "0"] : j.streams[0].ext === "m4a" ? ["-c:a", "copy"] : ["-c:a", "aac", "-b:a", "192k"];
+      if (useCover && cover) {
+        return [...inputs, "-i", cover, "-map", "0:a:0", "-map", "1:v:0", ...codec, ...metadata.coverArgs(ext), ...cut, ...meta, out];
+      }
+      const id3 = j.kind === "mp3" && tagOn && j.artist ? ["-id3v2_version", "3"] : [];
+      return [...inputs, "-vn", ...codec, ...id3, ...cut, ...meta, out];
+    };
     // A stopped or failed ffmpeg leaves a broken file behind; claim made sure it is ours.
     try {
-      try {
-        await this.ffmpeg(args, j, rt);
-        j.filepath = out;
-      } catch (e) {
-        removeQuietly(out);
-        if (j.kind !== "video" || rt.ctrl.signal.aborted || space.isFull(e)) throw e;
-        // Some codec pairs do not fit in MP4. MKV holds anything.
-        const mkv = claim(out.replace(/\.mp4$/, ".mkv"));
-        try {
-          await this.ffmpeg(videoArgs("mkv", mkv), j, rt);
-        } catch (e2) {
-          removeQuietly(mkv);
-          throw e2;
+      if (tagOn && j.kind === "video" && metadata.canEmbedChapters(ext)) {
+        const text = metadata.ffmetadata(metadata.shiftChapters(j.chapters, j.clip));
+        if (text) {
+          chaptersFile = path.join(parts, `${j.id}.chapters.ffmeta`);
+          try {
+            await fs.promises.writeFile(chaptersFile, text, "utf8");
+          } catch {
+            removeQuietly(chaptersFile);
+            chaptersFile = "";
+          }
         }
-        j.filepath = mkv;
+      } else if (tagOn && j.kind !== "video" && metadata.canEmbedCover(ext) && j.thumbnail) {
+        cover = await metadata.fetchCover(j.thumbnail, parts, j.id, { signal: rt.ctrl.signal, runFfmpeg: (a) => this.ffmpeg(a, j, rt) });
+      }
+      j.status = j.kind === "video" ? "merging" : "converting";
+      j.postProgress = 0;
+      this.changed();
+      const canRetry = (e) => !rt.ctrl.signal.aborted && !space.isFull(e);
+      if (j.kind === "video") {
+        let lastErr;
+        const runVideo = async (container, file, withChapters) => {
+          try {
+            await this.ffmpeg(videoArgs(container, file, withChapters), j, rt);
+            return true;
+          } catch (e) {
+            removeQuietly(file);
+            if (!canRetry(e)) throw e;
+            lastErr = e;
+            return false;
+          }
+        };
+        if (await runVideo("mp4", out, !!chaptersFile)) j.filepath = out;
+        else if (chaptersFile && await runVideo("mp4", out, false)) j.filepath = out;
+        else {
+          // Some codec pairs do not fit in MP4. MKV holds anything.
+          const mkv = claim(out.replace(/\.mp4$/, ".mkv"));
+          if (await runVideo("mkv", mkv, !!chaptersFile)) j.filepath = mkv;
+          else if (chaptersFile && await runVideo("mkv", mkv, false)) j.filepath = mkv;
+          else throw lastErr;
+        }
+      } else {
+        try {
+          await this.ffmpeg(audioArgs(true), j, rt);
+        } catch (e) {
+          removeQuietly(out);
+          if (!cover || !canRetry(e)) throw e;
+          await this.ffmpeg(audioArgs(false), j, rt).catch((e2) => {
+            removeQuietly(out);
+            throw e2;
+          });
+        }
+        j.filepath = out;
       }
       if (subs.length && !embed) {
         const { dir, name } = path.parse(j.filepath);
@@ -1754,6 +1821,69 @@ class Manager extends EventEmitter {
       }
     } finally {
       for (const s of subs) removeQuietly(s.file);
+      removeQuietly(cover);
+      removeQuietly(chaptersFile);
+    }
+  }
+
+  // Adds cover art, artist or shifted chapters to a file yt-dlp already saved.
+  // Any non-abort failure leaves the downloaded file untouched and never fails the download.
+  async tagYtdlp(j, rt) {
+    if (this.settings.get().embedMetadata === false) return;
+    const src = j.filepath;
+    if (!src || !fs.existsSync(src)) return;
+    const ext = path.extname(src).toLowerCase();
+    const parts = this.partsDir();
+    let cover = "";
+    let chaptersFile = "";
+    let tmp = "";
+    try {
+      const replaceWith = async (args) => {
+        tmp = path.join(path.dirname(src), `.${j.id}.tagtmp${ext}`);
+        try {
+          await this.ffmpeg(args(tmp), j, rt);
+          const st = await fs.promises.stat(tmp);
+          if (st.size <= 0) throw new Error("empty output");
+          await renameWithRetry(tmp, src);
+          tmp = "";
+          return true;
+        } catch (e) {
+          await unlinkWithRetry(tmp).catch(() => {});
+          tmp = "";
+          if (rt.ctrl.signal.aborted || e instanceof AbortError) throw new AbortError();
+          return false;
+        }
+      };
+      if (j.kind === "video") {
+        if (!metadata.canEmbedChapters(ext)) return;
+        const text = metadata.ffmetadata(metadata.shiftChapters(j.chapters, j.clip));
+        if (!text) return;
+        chaptersFile = path.join(parts, `${j.id}.chapters.ffmeta`);
+        await fs.promises.writeFile(chaptersFile, text, "utf8");
+        j.status = "merging";
+        j.postProgress = 0;
+        this.changed();
+        await replaceWith((out) => metadata.tagVideoArgs(src, out, { chaptersFile, ext }));
+      } else {
+        if (metadata.canEmbedCover(ext) && j.thumbnail) {
+          cover = await metadata.fetchCover(j.thumbnail, parts, j.id, { signal: rt.ctrl.signal, runFfmpeg: (a) => this.ffmpeg(a, j, rt) });
+        }
+        const artist = j.artist || "";
+        if (!cover && !artist) return;
+        j.status = "converting";
+        j.postProgress = 0;
+        this.changed();
+        const ok = await replaceWith((out) => metadata.tagAudioArgs(src, out, { cover, artist, ext }));
+        if (!ok && cover && artist && !rt.ctrl.signal.aborted) {
+          await replaceWith((out) => metadata.tagAudioArgs(src, out, { artist, ext }));
+        }
+      }
+    } catch (e) {
+      if (rt.ctrl.signal.aborted || e instanceof AbortError) throw new AbortError();
+    } finally {
+      if (tmp) await unlinkWithRetry(tmp).catch(() => {});
+      removeQuietly(cover);
+      removeQuietly(chaptersFile);
     }
   }
 
@@ -1949,13 +2079,15 @@ class Manager extends EventEmitter {
       if (st.path && this.isPartsDir(path.dirname(st.path))) removeQuietly(st.path);
       delete st.headers; // they can hold the browser's cookies and are not needed any more
     }
-    if (j.subtitles?.length) {
+    if (j.subtitles?.length || j.thumbnail || j.chapters?.length) {
       const parts = path.join(this.dataDir, "parts");
       let names = [];
       try {
         names = fs.readdirSync(parts);
       } catch {}
-      for (const n of names) if (n.startsWith(`${j.id}.sub.`)) removeQuietly(path.join(parts, n));
+      for (const n of names) {
+        if (n.startsWith(`${j.id}.sub.`) || n.startsWith(`${j.id}.cover.`) || n.startsWith(`${j.id}.chapters.`)) removeQuietly(path.join(parts, n));
+      }
     }
     if (j.mode !== "ytdlp") return;
     // yt-dlp names its temp files after the output name, so keep those of other unfinished jobs.
