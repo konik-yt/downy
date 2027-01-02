@@ -146,8 +146,8 @@ body:has(.main:not([data-view="idle"])) .sky::after { opacity: 1; }
 .status-text { min-width: 0; }
 .status-label { display: flex; align-items: center; gap: 8px; color: var(--accent-ink); font-size: 13.5px; font-weight: 500; }
 .pulse { width: 7px; height: 7px; border-radius: 2px; background: var(--accent-hi); box-shadow: 0 0 10px var(--accent-hi); animation: pulse 1.6s ease-in-out infinite; flex: none; }
-.status[data-state="paused"] .status-label { color: var(--amber); }
-.status[data-state="paused"] .pulse { background: var(--amber); box-shadow: none; animation: none; }
+.status[data-state="paused"] .status-label, .status[data-state="offline"] .status-label { color: var(--amber); }
+.status[data-state="paused"] .pulse, .status[data-state="offline"] .pulse { background: var(--amber); box-shadow: none; animation: none; }
 .status[data-state="scheduled"] .pulse { box-shadow: none; animation: none; }
 .status-big { font-size: 44px; font-weight: 600; letter-spacing: -.025em; line-height: 1.1; margin-top: 6px; font-variant-numeric: tabular-nums; }
 .status-sub { color: var(--text-soft); font-size: 14px; margin-top: 4px; font-variant-numeric: tabular-nums; }
@@ -388,7 +388,7 @@ body:has(.main:not([data-view="idle"])) .sky::after { opacity: 1; }
 .rate .ok { color: var(--mint); }
 .rate .bad { color: var(--rose-hi); }
 .rate .ok + .bad { margin-left: 10px; }
-.rate .held, .row[data-status="paused"] .rate { color: var(--amber); }
+.rate .held, .row[data-status="paused"] .rate, .row[data-status="offline"] .rate { color: var(--amber); }
 .limit-chip {
   display: inline-flex; align-items: center; height: 19px; padding: 0 7px; border-radius: 999px;
   font-size: 11.5px; font-weight: 500; color: var(--muted);
@@ -419,7 +419,7 @@ body:has(.main:not([data-view="idle"])) .sky::after { opacity: 1; }
 .part-state { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .part[data-status="done"] .part-state { color: var(--mint); }
 .part[data-status="error"] .part-state, .part[data-status="cancelled"] .part-state { color: var(--rose-hi); }
-.part[data-status="paused"] .part-state { color: var(--amber); }
+.part[data-status="paused"] .part-state, .part[data-status="offline"] .part-state { color: var(--amber); }
 .part[data-status="downloading"] .part-state, .part[data-status="downloading"] .part-right { color: var(--text-soft); }
 .part-end { position: relative; display: flex; justify-content: flex-end; align-items: center; height: 100%; }
 .part-right { text-align: right; white-space: nowrap; }

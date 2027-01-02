@@ -123,7 +123,7 @@ function formatError(err, { json = false } = {}) {
 
 const DOWNLOAD_SCHEMA = `{
   id: string, url: string, title: string, filename: string,
-  state: "queued" | "downloading" | "paused" | "done" | "error" | "cancelled" | "scheduled" | "merging" | "converting",
+  state: "queued" | "offline" | "downloading" | "paused" | "done" | "error" | "cancelled" | "scheduled" | "merging" | "converting",
   bytesDone: number, bytesTotal: number, progress: number,
   speed: number, eta: number | null,
   path: string | null, targetPath: string | null, dir: string,
@@ -272,7 +272,7 @@ List downloads managed by Downy.
 Options:
   -s, --status <state[,state...]>
                         Filter by one or more comma-separated lowercase states
-                        (queued, scheduled, downloading, merging, converting,
+                        (queued, offline, scheduled, downloading, merging, converting,
                         paused, done, error, cancelled)
   -l, --limit <N>       Maximum number of rows to return (integer 0..1000)
 

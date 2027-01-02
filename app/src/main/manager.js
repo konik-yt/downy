@@ -19,12 +19,15 @@ const metadata = require("./metadata");
 const space = require("./space");
 const { eachLimited } = require("./grab");
 const { ruleDir } = require("./rules");
+const network = require("./network");
 
 const ACTIVE = new Set(["downloading", "merging", "converting"]);
 const FINISHED = new Set(["done", "error", "cancelled"]);
 // Files that can join a batch: waiting, paused and failed ones.
 const BATCHABLE = new Set(["queued", "paused", "error"]);
 const EMPTY_SEGMENTS = Object.freeze([]);
+const NET_POLL_MS = 3000;
+const NET_POLL_MAX_MS = 10000;
 // The queue runs by order: lowest first. Files from older versions use their created time.
 const byOrder = (a, b) => a.order - b.order || a.created - b.created;
 const PROGRESS_RE = /^DOWNY\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|(.*)$/;
@@ -289,12 +292,18 @@ function videoFields(url, entry, option, clip) {
 }
 
 class Manager extends EventEmitter {
-  constructor({ dataDir, cache, settings, freeBytes }) {
+  constructor({ dataDir, cache, settings, freeBytes, checkOnline, netPollMs }) {
     super();
     this.dataDir = dataDir;
     this.cache = cache;
     this.settings = settings;
     this.freeBytes = freeBytes; // only the tests set it, to fake the free space of a drive
+    this.checkOnline = checkOnline || network.checkOnline; // tests inject it to fake outages
+    this.netPollMs = netPollMs ?? NET_POLL_MS;
+    this.netPollMaxMs = netPollMs != null ? netPollMs : NET_POLL_MAX_MS;
+    this.offline = false;
+    this.netTimer = null;
+    this._netTries = 0;
     this.file = path.join(dataDir, "downloads.json");
     this.jobs = new Map();
     this.runtime = new Map(); // id -> { ctrl, proc, bytes, samples }
@@ -316,6 +325,10 @@ class Manager extends EventEmitter {
     settings.on?.("change", () => { this._pubCache.clear(); this.limitsChanged(); });
     this.load();
     this.sweepParts();
+    if (this.hasOffline()) {
+      this.offline = true;
+      this._startNetWatch();
+    }
     this.ticker = setInterval(() => this.tick(), 500);
   }
 
@@ -1076,7 +1089,7 @@ class Manager extends EventEmitter {
 
   _pauseJob(j) {
     delete j.onSchedule; // pausing by hand takes the file off the schedule
-    if (j.status === "queued" || j.status === "scheduled") j.status = "paused";
+    if (j.status === "queued" || j.status === "scheduled" || j.status === "offline") j.status = "paused";
     else if (j.status === "downloading") {
       j.pausing = true;
       const rt = this.runtime.get(j.id);
@@ -1092,6 +1105,7 @@ class Manager extends EventEmitter {
     this._pauseJob(j);
     this.save();
     this.changed();
+    this._syncOffline();
   }
 
   _resumeJob(j, order) {
@@ -1104,8 +1118,9 @@ class Manager extends EventEmitter {
 
   resume(id) {
     const j = this.jobs.get(id);
-    if (!j || !(j.status === "paused" || j.status === "error" || j.status === "scheduled")) return;
+    if (!j || !(j.status === "paused" || j.status === "error" || j.status === "scheduled" || j.status === "offline")) return;
     this._resumeJob(j, this.lastOrder() + 1);
+    this._syncOffline(false);
     this.save();
     this.changed();
     this.schedule();
@@ -1114,7 +1129,7 @@ class Manager extends EventEmitter {
   _pauseJobs(jobs) {
     let any = false;
     for (const j of jobs) {
-      if (j.status === "queued" || j.status === "downloading") {
+      if (j.status === "queued" || j.status === "downloading" || j.status === "offline") {
         this._pauseJob(j);
         any = true;
       }
@@ -1122,6 +1137,7 @@ class Manager extends EventEmitter {
     if (any) {
       this.save();
       this.changed();
+      this._syncOffline();
     }
   }
 
@@ -1259,8 +1275,8 @@ class Manager extends EventEmitter {
   parkScheduled(keep) {
     for (const j of this.jobs.values()) {
       if (!j.onSchedule) continue;
-      if (j.status !== "queued" && j.status !== "downloading" && (keep || j.status !== "scheduled")) continue;
-      const waiting = j.status === "queued";
+      if (j.status !== "queued" && j.status !== "downloading" && j.status !== "offline" && (keep || j.status !== "scheduled")) continue;
+      const waiting = j.status === "queued" || j.status === "offline";
       this._pauseJob(j); // takes the file off the schedule, which keep puts back
       if (!keep) continue;
       j.onSchedule = true;
@@ -1269,6 +1285,7 @@ class Manager extends EventEmitter {
     }
     this.save();
     this.changed();
+    this._syncOffline();
   }
 
   pendingScheduled() {
@@ -1353,6 +1370,7 @@ class Manager extends EventEmitter {
     if (any) {
       this.save();
       this.changed();
+      this._syncOffline();
     }
   }
 
@@ -1376,7 +1394,7 @@ class Manager extends EventEmitter {
     let failed = 0;
     for (const j of this.jobs.values()) {
       if (j.batch !== id) continue;
-      if (j.status === "queued" || j.status === "scheduled" || j.status === "paused" || ACTIVE.has(j.status)) return;
+      if (j.status === "queued" || j.status === "scheduled" || j.status === "paused" || j.status === "offline" || ACTIVE.has(j.status)) return;
       count++;
       if (j.status === "done") saved++;
       else if (j.status === "error") failed++;
@@ -1389,6 +1407,7 @@ class Manager extends EventEmitter {
     if (!this._cancelJob(j)) return;
     this.save();
     this.changed();
+    this._syncOffline();
   }
 
   // Takes one id or a list of ids, and saves once.
@@ -1405,6 +1424,7 @@ class Manager extends EventEmitter {
     if (removed) this._orderDirty = true;
     this.save();
     this.changed();
+    if (removed) this._syncOffline();
   }
 
   // scope "done" clears finished downloads, "failed" clears failed and cancelled ones, anything else clears both.
@@ -1420,6 +1440,8 @@ class Manager extends EventEmitter {
   async shutdown({ resume = false } = {}) {
     this.stopping = true; // jobs that stop now must not start the next queued one
     clearInterval(this.ticker);
+    clearTimeout(this.netTimer);
+    this.netTimer = null;
     const running = [...this.runtime.keys()];
     for (const [id, rt] of this.runtime) {
       const j = this.jobs.get(id);
@@ -1447,13 +1469,92 @@ class Manager extends EventEmitter {
     this.save();
   }
 
+  // ------------------------------------------------------- offline waiting
+
+  hasOffline() {
+    for (const j of this.jobs.values()) if (j.status === "offline") return true;
+    return false;
+  }
+
+  _isNetFail(j, e) {
+    return Boolean(e?.network || network.isNetworkError(e) || (j.kind !== "file" && network.isYtdlpNetworkError(e?.message)));
+  }
+
+  _markOffline(j) {
+    j.status = "offline";
+    j.error = "";
+    if (j.mode === "segmented" && j.streams?.length) {
+      j.downloaded = j.streams.reduce((n, s) => n + streamBytes(s), 0);
+    }
+    this.offline = true;
+    this._netTries = 0;
+    this._startNetWatch();
+  }
+
+  _syncOffline(runSchedule = true) {
+    const has = this.hasOffline();
+    if (has && !this.offline) {
+      this.offline = true;
+      this._startNetWatch();
+    } else if (!has && this.offline) {
+      this.offline = false;
+      this._netTries = 0;
+      clearTimeout(this.netTimer);
+      this.netTimer = null;
+      if (runSchedule) this.schedule();
+    }
+  }
+
+  _startNetWatch() {
+    if (this.stopping || this.netTimer || !this.offline) return;
+    const delay = Math.min(this.netPollMs * 2 ** Math.min(this._netTries, 2), this.netPollMaxMs);
+    this.netTimer = setTimeout(() => this._checkReconnect(), delay);
+    this.netTimer.unref?.();
+  }
+
+  async _checkReconnect() {
+    this.netTimer = null;
+    if (this.stopping || !this.offline) return;
+    if (!this.hasOffline()) {
+      this._syncOffline();
+      return;
+    }
+    let online = false;
+    try {
+      online = await this.checkOnline({ fresh: true });
+    } catch {
+      online = false;
+    }
+    if (this.stopping || !this.offline) return;
+    if (!online) {
+      this._netTries++;
+      this._startNetWatch();
+      return;
+    }
+    this._netTries = 0;
+    this.offline = false;
+    let any = false;
+    for (const j of this.jobs.values()) {
+      if (j.status !== "offline") continue;
+      j.status = "queued";
+      j.error = "";
+      this._touch(j);
+      any = true;
+    }
+    if (any) {
+      this.save();
+      this.changed();
+      this.schedule();
+    }
+  }
+
   // --------------------------------------------------------------- schedule
 
   // A one-at-a-time batch takes one slot at most. When the line reaches one of its files,
   // the batch starts its own next file, the waiting one with the lowest place in the batch.
   // An all-together batch runs like any other waiting files.
   schedule() {
-    if (this.stopping) return;
+    if (this.stopping || this.offline) return;
     const max = Math.max(1, this.settings.get().maxActive);
     const serial = (j) => j.batch && j.batchMode !== "all";
     let active = 0;
@@ -1525,6 +1626,7 @@ class Manager extends EventEmitter {
       this.runtime.delete(j.id);
       this._touch(j);
       this._indexJob(j);
+      this._syncOffline(false);
       this.save();
       this.changed();
       this.schedule();
@@ -1642,7 +1744,11 @@ class Manager extends EventEmitter {
         else if (j.kind !== "file") await this.tagYtdlp(j, rt);
       } catch (e) {
         // Awaited here and not in the catch below, which has to read pausing and cancelling and set the status in one go.
-        throw space.isFull(e) && !rt.ctrl.signal.aborted ? await this.fullError(j, e) : e;
+        if (space.isFull(e) && !rt.ctrl.signal.aborted) throw await this.fullError(j, e);
+        if (!rt.ctrl.signal.aborted && !e.offline && this._isNetFail(j, e) && !(await this.checkOnline())) {
+          e.offline = true;
+        }
+        throw e;
       }
       if (!j.zip) markFromInternet(j.filepath, j.url, j.streams?.[0]?.headers?.Referer); // extract marks each file
       j.status = "done";
@@ -1662,6 +1768,8 @@ class Manager extends EventEmitter {
         this.cleanup(j);
       } else if (j.pausing || e instanceof AbortError) {
         j.status = j.onSchedule ? "scheduled" : "paused";
+      } else if (e.offline) {
+        this._markOffline(j);
       } else {
         j.status = "error";
         delete j.onSchedule;
@@ -1700,11 +1808,23 @@ class Manager extends EventEmitter {
       throw Object.assign(new Error("The download link stopped working. Start the download again from the website."), { retry: false });
     }
     if (route && !route.primary) {
-      const { info } = await this.cache.get(j.url, { fresh: true, sourceAddress: route.address });
+      let info;
+      try {
+        ({ info } = await this.cache.get(j.url, { fresh: true, sourceAddress: route.address }));
+      } catch (e) {
+        if (network.isYtdlpNetworkError(e?.message)) e.network = true;
+        throw e;
+      }
       for (const st of j.streams) st.links = { ...st.links, [route.address]: freshLink(info, st) };
       return;
     }
-    const entry = await this.cache.get(j.url, { fresh: true });
+    let entry;
+    try {
+      entry = await this.cache.get(j.url, { fresh: true });
+    } catch (e) {
+      if (network.isYtdlpNetworkError(e?.message)) e.network = true;
+      throw e;
+    }
     j.infoFile = entry.file;
     for (const st of j.streams) Object.assign(st, freshLink(entry.info, st));
     this.saveSoon();
@@ -1756,6 +1876,7 @@ class Manager extends EventEmitter {
         refresh: () => this.refreshUrls(j),
         routes,
         refreshRoute,
+        checkOnline: this.checkOnline,
       });
       j.expected = j.streams.reduce((n, s) => n + (s.size || 0), 0);
       this.saveSoon();
@@ -2103,7 +2224,11 @@ class Manager extends EventEmitter {
         } else if (code === 0) resolve();
         else {
           const lines = err.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-          reject(space.toolError(lines.findLast((l) => l.startsWith("ERROR")) || lines.at(-1) || tail.at(-1) || "yt-dlp failed", `${tail.join("\n")}\n${err}`));
+          const errorMsg = lines.findLast((l) => l.startsWith("ERROR")) || lines.at(-1) || tail.at(-1) || "yt-dlp failed";
+          const fullOut = `${tail.join("\n")}\n${err}`;
+          const e = space.toolError(errorMsg, fullOut);
+          if (network.isYtdlpNetworkError(fullOut, errorMsg)) e.network = true;
+          reject(e);
         }
       });
       rt.ctrl.signal.addEventListener("abort", () => killTree(proc), { once: true });

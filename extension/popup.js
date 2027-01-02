@@ -17,7 +17,7 @@ function size(n) {
 }
 
 const STATUS = {
-  queued: "Waiting", paused: "Paused", merging: "Joining video and audio", converting: "Converting to MP3",
+  queued: "Waiting", offline: "Waiting for connection", paused: "Paused", merging: "Joining video and audio", converting: "Converting to MP3",
   scheduled: "Scheduled", done: "Saved", cancelled: "Cancelled",
 };
 
