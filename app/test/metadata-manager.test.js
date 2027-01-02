@@ -541,6 +541,10 @@ test("sweepParts protects cover, chapters and subtitle temp files for unfinished
     put("run2.sub.0.in.vtt"),
     put("err1.cover.png"),
   ];
+  for (const status of ["queued", "scheduled", "paused"]) {
+    m.jobs.set(status, { id: status, status, mode: "segmented", kind: "video", streams: [] });
+    keep.push(put(`${status}.cover.jpg`), put(`${status}.chapters.ffmeta`), put(`${status}.sub.0.srt`));
+  }
 
   // Finished, cancelled, removed and unrelated temp files are swept.
   m.jobs.set("done1", { id: "done1", status: "done", mode: "segmented", kind: "mp3", streams: [] });
