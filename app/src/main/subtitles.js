@@ -105,23 +105,35 @@ function publicTracks(list) {
 }
 
 // The ids to tick for the languages remembered from earlier downloads. A human-made track wins over a generated one.
+// Exact matches win over fallbacks. A base code also matches legacy synonyms (he/iw, id/in, yi/ji) and regional tracks (en -> en-US).
 function preselect(list, langs) {
   if (!langs?.length || !list.length) return [];
   const manualByLang = new Map();
   const autoByLang = new Map();
+  const manualByTag = new Map();
+  const autoByTag = new Map();
   for (let i = 0; i < list.length; i++) {
     const t = list[i];
+    const tag = langTag(t.lang, "mp4");
     if (!t.auto) {
       if (!manualByLang.has(t.lang)) manualByLang.set(t.lang, t.id);
-    } else if (!autoByLang.has(t.lang)) {
-      autoByLang.set(t.lang, t.id);
+      if (tag !== "und" && !manualByTag.has(tag)) manualByTag.set(tag, t.id);
+    } else {
+      if (!autoByLang.has(t.lang)) autoByLang.set(t.lang, t.id);
+      if (tag !== "und" && !autoByTag.has(tag)) autoByTag.set(tag, t.id);
     }
   }
   const seen = new Set();
   const ids = [];
   for (let i = 0; i < langs.length; i++) {
     const lang = langs[i];
-    const id = manualByLang.get(lang) || autoByLang.get(lang);
+    const base = typeof lang === "string" && !/[-_]/.test(lang);
+    const tag = base ? langTag(lang, "mp4") : "und";
+    const id = manualByLang.get(lang)
+      || (tag !== "und" && manualByTag.get(tag))
+      || autoByLang.get(lang)
+      || (tag !== "und" && autoByTag.get(tag))
+      || null;
     if (id && !seen.has(id)) {
       seen.add(id);
       ids.push(id);
@@ -151,6 +163,7 @@ function remember(prev, list, pickedIds) {
 const label = (t) => t.name + (t.auto ? " (auto-generated)" : "");
 
 const LEGACY_LANGS = new Set(["iw", "in", "ji"]);
+const LEGACY_CANON = { iw: "he", in: "id", ji: "yi" };
 const LANG_NAMES = new Intl.DisplayNames(["en"], { type: "language" });
 
 function languageName(code) {
@@ -161,26 +174,34 @@ function languageName(code) {
   }
 }
 
+// Trims codes, maps legacy YouTube synonyms (iw/in/ji) to their modern codes, and removes duplicates.
+function normalizeLangs(langs) {
+  const out = new Set();
+  for (const raw of langs || []) {
+    if (typeof raw !== "string") continue;
+    const code = raw.trim();
+    if (code) out.add(LEGACY_CANON[code] || code);
+  }
+  return [...out];
+}
+
 // The languages the playlist picker offers, sorted by name, plus any remembered codes outside the base list.
 function languageOptions(extra = []) {
-  const remembered = new Set();
-  for (const code of extra || []) {
-    if (typeof code === "string" && code.trim()) remembered.add(code.trim());
-  }
-  const codes = new Set();
-  for (const code of TERMINOLOGY.keys()) {
-    if (!LEGACY_LANGS.has(code)) codes.add(code);
-  }
-  for (const code of remembered) codes.add(code);
+  const remembered = new Set(normalizeLangs(extra));
   const out = [];
   const seenNames = new Set();
-  for (const code of codes) {
+  const add = (code, keep) => {
     const name = languageName(code);
     // Electron ships a smaller ICU table that returns the raw code for some rare languages,
     // and maps aliases such as "tw" and "ak" to the same name.
-    if (!remembered.has(code) && (name === code || seenNames.has(name))) continue;
+    if (!keep && (name === code || seenNames.has(name))) return;
+    if (seenNames.has(name)) return;
     seenNames.add(name);
     out.push({ id: code, lang: code, name, auto: false });
+  };
+  for (const code of remembered) add(code, true);
+  for (const code of TERMINOLOGY.keys()) {
+    if (!LEGACY_LANGS.has(code) && !remembered.has(code)) add(code, false);
   }
   return out.sort(byName);
 }
@@ -209,4 +230,4 @@ function convertArgs(src, out, clip) {
   return ["-i", src, ...(clip ? ["-ss", String(clip.start), "-t", String(clip.end - clip.start)] : []), out];
 }
 
-module.exports = { tracks, publicTracks, preselect, remember, languageOptions, langTag, label, muxArgs, convertArgs };
+module.exports = { tracks, publicTracks, preselect, remember, normalizeLangs, languageOptions, langTag, label, muxArgs, convertArgs };

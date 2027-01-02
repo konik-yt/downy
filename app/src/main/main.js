@@ -482,15 +482,16 @@ if (!app.requestSingleInstanceLock()) {
     if (!list) throw new Error("That is not a YouTube playlist or channel");
     const listing = await cache.listing(list, { fresh: true });
     // Videos Downy already has start unticked.
-    const have = settings.get().warnDuplicates === false ? [] : manager.haveVideos(listing.entries.map((e) => e.id));
     const s = settings.get();
+    const have = s.warnDuplicates === false ? [] : manager.haveVideos(listing.entries.map((e) => e.id));
+    const subtitlePick = subtitles.normalizeLangs(s.subtitleLangs);
     return {
       ...listing,
       qualities: publicQualities(),
       have,
       quality: s.lastQuality,
-      subtitleLanguages: subtitles.languageOptions(s.subtitleLangs),
-      subtitlePick: s.subtitleLangs,
+      subtitleLanguages: subtitles.languageOptions(subtitlePick),
+      subtitlePick,
     };
   });
   handle("playlist:download", async (url, ids, qualityId, subs, schedule) => {

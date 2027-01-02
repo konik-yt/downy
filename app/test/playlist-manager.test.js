@@ -261,7 +261,7 @@ test("playlist videos resolve subtitles by language and skip missing ones cleanl
     },
     ddddddddddd: {},
   };
-  const { m, settings, dataDir } = setupWithSettings(t, srv.base, subInfo);
+  const { m, settings, dataDir, calls } = setupWithSettings(t, srv.base, subInfo);
   const finished = finishedAfter(m, 3);
   m.addPlaylist(LISTING, ["aaaaaaaaaaa", "bbbbbbbbbbb", "ddddddddddd"], "v720", { subtitleLangs: ["en", "de"] });
   const [alpha, bravo, delta] = await finished;
@@ -269,11 +269,82 @@ test("playlist videos resolve subtitles by language and skip missing ones cleanl
   assert.deepEqual(m.get(alpha.id).subtitles.map((s) => s.id), ["en"]);
   assert.deepEqual(m.get(bravo.id).subtitles.map((s) => s.id), ["auto:de"]);
   assert.equal(m.get(delta.id).subtitles, undefined);
+  assert.equal(alpha.note, "");
+  assert.equal(bravo.note, "");
   assert.equal(delta.status, "done");
   assert.equal(delta.note, "");
+  assert.ok(srv.requested().includes("/en.srt"), "en.srt was fetched");
+  assert.ok(srv.requested().includes("/de.vtt"), "de.vtt was fetched");
+  const muxCalls = calls.filter((args) => args.includes("-c:s"));
+  assert.equal(muxCalls.length, 2, "only alpha and bravo muxed subtitles");
   assert.deepEqual(settings.get().subtitleLangs, ["en", "de"]);
   assert.deepEqual(new Settings(dataDir).get().subtitleLangs, ["en", "de"]);
   assert.equal(new Settings(dataDir).get().lastQuality, "v720");
+});
+
+test("a scheduled playlist keeps its subtitleLangs across a restart and resolves them on release", async (t) => {
+  const srv = await fileServer(t, {
+    ...files(),
+    "/en.srt": { body: Buffer.from("1\n00:00:00,000 --> 00:00:01,000\nHi\n") },
+  });
+  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "downy-pl-sch-sub-"));
+  const dataDir = path.join(root, "data");
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const settings = new Settings(dataDir);
+  settings.set({ downloadDir: path.join(root, "Downy"), connections: 2, maxActive: 3, organize: true });
+  let gets = 0;
+  const cache = {
+    get: async (url) => {
+      gets++;
+      const id = new URL(url).searchParams.get("v");
+      return { info: { ...info(srv.base, id), subtitles: { en: [{ ext: "srt", name: "English", url: `${srv.base}/en.srt` }] } }, file: "" };
+    },
+  };
+  const before = new Manager({ dataDir, cache, settings });
+  before.addPlaylist(LISTING, ["aaaaaaaaaaa"], "v720", { schedule: true, subtitleLangs: ["en"] });
+  await before.shutdown();
+  assert.equal(gets, 0);
+  assert.deepEqual(savedRows(dataDir).map((r) => [r.status, r.onSchedule, r.subtitleLangs]), [["scheduled", true, ["en"]]]);
+
+  const after = new Manager({ dataDir, cache, settings: new Settings(dataDir) });
+  t.after(() => after.shutdown());
+  const calls = fakeFfmpeg(t, after, "merged");
+  const finished = finishedAfter(after, 1);
+  after.releaseScheduled();
+  const [alpha] = await finished;
+  assert.equal(alpha.status, "done");
+  assert.equal(alpha.note, "");
+  assert.deepEqual(after.get(alpha.id).subtitles.map((s) => s.id), ["en"]);
+  assert.ok(srv.requested().includes("/en.srt"));
+  assert.equal(calls.filter((args) => args.includes("-c:s")).length, 1);
+});
+
+test("addPlaylist ignores settings.set failures after committing and skips no-op writes", async (t) => {
+  const srv = await fileServer(t, files());
+  const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "downy-pl-setfail-"));
+  const dataDir = path.join(root, "data");
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  let setCalls = 0;
+  const values = { downloadDir: path.join(root, "Downy"), connections: 2, maxActive: 3, organize: true, lastQuality: "v720", subtitleLangs: ["en"] };
+  const settings = {
+    get: () => values,
+    set: () => {
+      setCalls++;
+      throw new Error("read-only settings");
+    },
+  };
+  const cache = { get: async (url) => ({ info: info(srv.base, new URL(url).searchParams.get("v")), file: "" }) };
+  const m = new Manager({ dataDir, cache, settings });
+  t.after(() => m.shutdown());
+
+  // Same quality and languages: does not call settings.set at all.
+  m.addPlaylist(LISTING, ["aaaaaaaaaaa"], "v720", { schedule: true, subtitleLangs: ["en"] });
+  assert.equal(setCalls, 0);
+
+  // Changed quality: settings.set throws, but addPlaylist still succeeds because the batch is already committed.
+  const res = m.addPlaylist(LISTING, ["ddddddddddd"], "mp3", { schedule: true });
+  assert.equal(setCalls, 1);
+  assert.equal(res.downloads[0].status, "scheduled");
 });
 
 test("playlist without explicit subtitles reuses remembered languages, and audio leaves them alone", async (t) => {

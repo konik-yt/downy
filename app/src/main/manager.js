@@ -749,7 +749,7 @@ class Manager extends EventEmitter {
       status: "queued", error: "", filepath: "", created: Date.now(), finished: null,
     };
     if (q.kind === "video" && Array.isArray(subtitleLangs)) {
-      const langs = [...new Set(subtitleLangs.filter((x) => typeof x === "string" && x.trim()).map((x) => x.trim()))];
+      const langs = subtitles.normalizeLangs(subtitleLangs);
       if (langs.length) job.subtitleLangs = langs;
     }
     return job;
@@ -762,15 +762,25 @@ class Manager extends EventEmitter {
     if (!q) throw new Error("That quality is not available");
     const wanted = new Set(ids);
     const hasSubs = Array.isArray(opts.subtitleLangs);
-    const langs = hasSubs ? opts.subtitleLangs : this.settings.get().subtitleLangs;
+    const cur = this.settings.get();
+    const langs = hasSubs ? opts.subtitleLangs : cur.subtitleLangs;
     const drafts = listing.entries.filter((e) => wanted.has(e.id)).map((e) => this.draftEntry(e, qualityId, listing.title, langs));
     if (!drafts.length) throw new Error("Pick at least one video");
     const res = this.commitBatch(drafts, { schedule: !!opts.schedule }, "one");
-    const patch = { lastQuality: q.id };
+    const patch = {};
+    if (cur.lastQuality !== q.id) patch.lastQuality = q.id;
     if (hasSubs && q.kind === "video") {
-      patch.subtitleLangs = [...new Set(opts.subtitleLangs.filter((x) => typeof x === "string" && x.trim()).map((x) => x.trim()))];
+      const nextLangs = subtitles.normalizeLangs(opts.subtitleLangs);
+      const prevLangs = Array.isArray(cur.subtitleLangs) ? cur.subtitleLangs : [];
+      if (nextLangs.length !== prevLangs.length || nextLangs.some((l, i) => l !== prevLangs[i])) {
+        patch.subtitleLangs = nextLangs;
+      }
     }
-    this.settings.set?.(patch);
+    if (Object.keys(patch).length) {
+      try {
+        this.settings.set?.(patch);
+      } catch {}
+    }
     return res;
   }
 
@@ -1012,7 +1022,11 @@ class Manager extends EventEmitter {
       else failed.push({ name: l.name || l.url, error: r.error });
     }
     const res = this._commitChecked(drafts, failed, schedule);
-    if (videos.length) this.settings.set?.({ lastQuality: qualityId });
+    if (videos.length && this.settings.get().lastQuality !== qualityId) {
+      try {
+        this.settings.set?.({ lastQuality: qualityId });
+      } catch {}
+    }
     return res;
   }
 
