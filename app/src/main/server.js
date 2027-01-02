@@ -307,6 +307,8 @@ function startServer({ manager, cache, settings, tools, prompts, actions, token,
             url: String(data.url || ""),
             filename: String(data.filename || ""),
             mime: String(data.mime || ""),
+            ...(data.fallbackUrl ? { fallbackUrl: String(data.fallbackUrl) } : {}),
+            ...(data.referrer ? { referrer: String(data.referrer) } : {}),
             ...(data.incognito ? { incognito: true } : {}),
           });
           if (settings.get().showOnStart) actions.show(d.id);

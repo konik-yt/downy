@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld("downy", {
   setSchedule: call("schedule:set"),
   cancelCountdown: call("schedule:cancel"),
   chooseFolder: call("settings:choose-folder"),
+  chooseRuleFolder: call("rules:choose-folder"),
   recheckTools: call("tools:recheck"),
   installTools: call("tools:install"),
   onInstall: on("install"),

@@ -112,3 +112,22 @@ test("Download starts the video", async (t) => {
   assert.deepEqual(committed, ["v"]);
   assert.deepEqual(prompts.status("v"), { state: "started", downloadId: "d-v" });
 });
+
+test("view summarizes shared, differing and mixed file folders", (t) => {
+  const { prompts } = setup(t, []);
+  const boxWith = (entries) => ({ collecting: entries.length > 1, entries });
+  const file = (dir) => ({ id: dir, kind: "file", view: { targets: { file: { dir } } } });
+  const video = { id: "v", kind: "video", view: { targets: { file: { dir: "" } } } };
+
+  const same = prompts.view(boxWith([file("C:\\Docs"), file(process.platform === "win32" ? "c:\\docs" : "C:\\Docs")]));
+  assert.equal(same.dir, "C:\\Docs");
+  assert.equal(same.sortedDirs, false);
+
+  const split = prompts.view(boxWith([file("C:\\Docs"), file("C:\\Pics")]));
+  assert.equal(split.dir, "");
+  assert.equal(split.sortedDirs, true);
+
+  const mixed = prompts.view(boxWith([file("C:\\Docs"), video]));
+  assert.equal(mixed.dir, "C:\\Docs");
+  assert.equal(mixed.sortedDirs, false);
+});
