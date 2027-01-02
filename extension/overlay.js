@@ -348,6 +348,8 @@
         this.text.textContent = "Joining video and audio…";
       } else if (d.status === "paused") {
         this.text.textContent = `Paused at ${pct}%`;
+      } else if (d.status === "offline") {
+        this.text.textContent = "Waiting for connection";
       } else if (d.status === "converting") {
         this.text.textContent = "Converting to MP3…";
       } else {

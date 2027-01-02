@@ -399,10 +399,15 @@ function runWorkers(st, fh, opts) {
           if (local.signal.aborted || e.name === "AbortError") throw new AbortError();
           if (e.code === "ENOSPC") throw e; // the drive is full, so another try or network can't help
           if (!primary) {
+            if (opts.checkOnline && (!pool || !pool.some((s) => s.route.primary)) && (e.network || isNetworkError(e))) {
+              const online = await opts.checkOnline();
+              if (local.signal.aborted) throw new AbortError();
+              if (!online) throw Object.assign(e, { offline: true });
+            }
             if (DEAD_CODES.has(errorCode(e)) || e.retry === false || ++attempts > MAX_RETRIES) return die(e);
           } else {
             if (e.retry === false) throw e;
-            if (opts.checkOnline && isNetworkError(e)) {
+            if (opts.checkOnline && (e.network || isNetworkError(e))) {
               const online = await opts.checkOnline();
               if (local.signal.aborted) throw new AbortError();
               if (!online) throw Object.assign(e, { offline: true });

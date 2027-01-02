@@ -320,6 +320,7 @@ MainSchedules ==
 \* job back to "queued" in its old order, and calls schedule().
 Reconnect ==
     /\ UserCanAct
+    /\ ~stopping
     /\ offline
     /\ offline' = FALSE
     /\ Schedule([j \in Jobs |-> IF status[j] = "offline" THEN "queued" ELSE status[j]],
@@ -519,44 +520,71 @@ TypeOK ==
     /\ quitRunning \subseteq Jobs
 
 \* 1. Once shutdown() has begun, no job enters downloading.
+\* If this breaks, a waiting download starts while Downy quits and is cut off, and
+\* it comes back paused where it was queued.
+\* start() is the only way into downloading and it adds a runtime entry. So the check
+\* is that every job with a runtime entry is one that shutdown() is waiting for.
 NoStartAfterStop ==
     phase # "idle" => \A j \in Jobs : runtime[j] # "none" => j \in awaited
 
 \* 2. No more files are ACTIVE at once than "Downloads at the same time" allows.
+\* If this breaks, Downy runs more downloads at once than the user set, and each one
+\* gets slower. The model keeps maxActive fixed. Lowering it in Settings leaves the
+\* running downloads alone, which is meant and is not covered.
 ActiveWithinLimit ==
     Cardinality({j \in Jobs : status[j] = "downloading"}) <= MaxActive
 
 \* 3. A one-at-a-time batch never has two files ACTIVE at once.
+\* If this breaks, a batch the user asked to run one by one downloads files side by side.
 OneAtATime ==
     \A b \in BatchIds :
         Cardinality({j \in Jobs : batch[j] = b /\ status[j] = "downloading"}) <= 1
 
 \* 4. A job that is done, cancelled, removed or cleared holds no browser cookie.
+\* If this breaks, Downy keeps the cookie of the user's browser session after the
+\* download that needed it has ended.
 NoCookieAfterEnd ==
     \A j \in Jobs : status[j] \in {"done", "cancelled", "removed"} => ~cookie[j]
 
 \* 5. A job that is done, cancelled, removed or cleared leaves no part file behind.
+\* If this breaks, part files that no download will use pile up in Downy's data
+\* folder, and for videos they can be gigabytes.
 NoPartLeftBehind ==
     \A j \in Jobs : status[j] \in {"done", "cancelled", "removed"} => part[j] # "partial"
 
-\* 5b. A job that can still go on keeps its part file, including offline and scheduled jobs.
+\* 5b. A job that can still go on keeps its part file, so a retry resumes where the
+\* download stopped. That covers a failed job until it is removed or cleared, a
+\* scheduled job, which the stop time sent back to wait for the next start, and an
+\* offline job waiting for the connection to return.
+\* If this breaks, retrying a failed or paused download, or the next start of a
+\* scheduled or offline one, starts it again from zero.
 FailedKeepsPart ==
     \A j \in Jobs : status[j] \in {"queued", "scheduled", "offline", "downloading", "paused", "error"} => part[j] # "deleted"
 
 \* 6. A job with a runtime entry stays in the list until its run has ended.
+\* If this breaks, a removed download keeps running with no row to pause or cancel
+\* it, and still writes its part file or saves the file afterwards.
 RunningStaysListed ==
     \A j \in Jobs : runtime[j] # "none" => status[j] # "removed"
 
-\* 7. While Downy waits for the next event and is not quitting or offline, no waiting file could take a free slot.
+\* 7. While Downy waits for the next event and is not quitting or offline, no waiting file could
+\* take a free slot. Every method that lets a file start calls schedule().
+\* If this breaks, a download sits in the queue with a slot free until some other
+\* download ends or the settings change.
 NoIdleSlot ==
     UserCanAct /\ ~stopping /\ ~offline => Min(Slots(status), Units(status, batch)) = 0
 
 \* 8. A job in status "scheduled" has no run in progress.
+\* If this breaks, a download that should wait for the schedule's next start is still
+\* downloading, and the list shows it as waiting while it uses the network. The check
+\* skips the moment after run() returned, when the .finally callback is queued.
 ScheduledWaits ==
     \A j \in Jobs : status[j] = "scheduled" => runtime[j] # "run"
 
 \* 9. While the schedule's window is closed, no job of the schedule is waiting in line or offline,
 \* and every one that is downloading is already being stopped.
+\* If this breaks, a download that belongs to the schedule starts or goes on after the
+\* stop time, and the night's downloads use the network all day.
 ClosedWindowHolds ==
     UserCanAct /\ window = "closed" =>
         \A j \in Jobs : onSchedule[j] =>
@@ -564,6 +592,8 @@ ClosedWindowHolds ==
             /\ (status[j] = "downloading" => pausing[j])
 
 \* 10. A job with job.onSchedule is scheduled, waiting in line, offline, or downloading.
+\* If this breaks, a paused or finished job still counts as on the schedule, so the
+\* scheduler never sees its run end, and Windows stays awake and never goes to sleep.
 OnScheduleShape ==
     \A j \in Jobs : onSchedule[j] => status[j] \in {"scheduled", "queued", "offline", "downloading"}
 

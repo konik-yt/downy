@@ -50,6 +50,7 @@ const HTTP_ERROR_RE = /\bHTTP Error \d{3}\b|^The server answered \d{3}$/i;
 const YTDLP_NET_RE = new RegExp(
   [
     "Failed to resolve",
+    "Could not resolve host",
     "Name or service not known",
     "getaddrinfo failed",
     "Temporary failure in name resolution",
@@ -57,12 +58,19 @@ const YTDLP_NET_RE = new RegExp(
     "No route to host",
     "Connection timed out",
     "Read timed out",
+    "operation timed out",
+    "urlopen error timed out",
     "Connection reset by peer",
     "Connection aborted",
+    "established connection was aborted",
     "RemoteDisconnected",
+    "WinError 10050",
     "WinError 10051",
+    "WinError 10052",
+    "WinError 10053",
     "WinError 10054",
     "WinError 10060",
+    "WinError 10064",
     "WinError 10065",
     "WinError 11001",
     "WinError 11002",
@@ -99,14 +107,22 @@ function isNetworkError(err) {
   return false;
 }
 
-function isYtdlpNetworkError(text) {
+function isYtdlpNetworkError(text, finalMessage) {
   const s = String(text || "");
   if (!s) return false;
-  if (HTTP_ERROR_RE.test(s)) return false;
+  const checkHttp = finalMessage !== undefined ? String(finalMessage || "") : s;
+  if (HTTP_ERROR_RE.test(checkHttp)) return false;
   return YTDLP_NET_RE.test(s);
 }
 
-function hasLocalInterface(interfaces = os.networkInterfaces()) {
+function hasLocalInterface(interfaces) {
+  if (interfaces === undefined) {
+    try {
+      interfaces = os.networkInterfaces();
+    } catch {
+      return false;
+    }
+  }
   for (const addrs of Object.values(interfaces || {})) {
     for (const info of addrs || []) {
       if (info.internal) continue;
@@ -144,9 +160,9 @@ async function hasDefaultRoute() {
   return probeRoute("udp6", "2001:4860:4860::8888");
 }
 
-function parseNetProfiles(output) {
+function parseNetProfiles(output, { emptyIsOffline = false } = {}) {
   const lines = String(output || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  if (!lines.length) return null;
+  if (!lines.length) return emptyIsOffline ? false : null;
   for (const line of lines) {
     const parts = line.split(",").map((p) => p.trim());
     if (parts.some((p) => p === "Internet")) return true;
@@ -156,7 +172,7 @@ function parseNetProfiles(output) {
 
 function windowsInternet() {
   if (process.platform !== "win32") return Promise.resolve(null);
-  const script = "Get-NetConnectionProfile -ErrorAction SilentlyContinue | ForEach-Object { \"$($_.IPv4Connectivity),$($_.IPv6Connectivity)\" }";
+  const script = "$Error.Clear(); $p = @(Get-NetConnectionProfile -ErrorAction SilentlyContinue); if ($Error.Count -and $Error[0].CategoryInfo.Category -ne 'ObjectNotFound') { exit 1 }; $p | ForEach-Object { \"$($_.IPv4Connectivity),$($_.IPv6Connectivity)\" }";
   return new Promise((resolve) => {
     execFile(
       "powershell.exe",
@@ -164,13 +180,16 @@ function windowsInternet() {
       { windowsHide: true, timeout: 5000, maxBuffer: 64 * 1024 },
       (err, stdout) => {
         if (err) return resolve(null);
-        resolve(parseNetProfiles(stdout));
+        resolve(parseNetProfiles(stdout, { emptyIsOffline: true }));
       },
     );
   });
 }
 
+const CHECK_TTL_MS = 2000;
 let inFlight = null;
+let lastResult = null;
+let lastAt = 0;
 
 async function checkOnlineNow() {
   if (!hasLocalInterface()) return false;
@@ -180,9 +199,16 @@ async function checkOnlineNow() {
   return true;
 }
 
-function checkOnline() {
+function checkOnline({ fresh = false } = {}) {
+  if (!fresh && lastResult !== null && Date.now() - lastAt < CHECK_TTL_MS) {
+    return Promise.resolve(lastResult);
+  }
   if (!inFlight) {
-    inFlight = checkOnlineNow().finally(() => {
+    inFlight = checkOnlineNow().then((ok) => {
+      lastResult = ok;
+      lastAt = Date.now();
+      return ok;
+    }).finally(() => {
       inFlight = null;
     });
   }

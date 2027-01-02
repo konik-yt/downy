@@ -388,7 +388,7 @@ body:has(.main:not([data-view="idle"])) .sky::after { opacity: 1; }
 .rate .ok { color: var(--mint); }
 .rate .bad { color: var(--rose-hi); }
 .rate .ok + .bad { margin-left: 10px; }
-.rate .held, .row[data-status="paused"] .rate { color: var(--amber); }
+.rate .held, .row[data-status="paused"] .rate, .row[data-status="offline"] .rate { color: var(--amber); }
 .limit-chip {
   display: inline-flex; align-items: center; height: 19px; padding: 0 7px; border-radius: 999px;
   font-size: 11.5px; font-weight: 500; color: var(--muted);

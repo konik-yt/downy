@@ -444,11 +444,11 @@ function groups(view, snap) {
     const waitItems = (snap ? snap.queued : state.downloads.filter((d) => d.status === "queued")).filter((d) => !d.batch).sort(byOrder);
     const schItems = (snap ? snap.scheduled : state.downloads.filter((d) => d.status === "scheduled")).filter((d) => !d.batch).sort(byOrder);
     return [
-      ...shown.filter((b) => b.state === "running").map(batchGroup),
+      ...shown.filter((b) => b.state === "running" || b.state === "offline").map(batchGroup),
       { id: "live", key: "live", items: fullItems },
       { id: "waiting", key: "waiting", items: waitItems },
       { id: "scheduled", key: "scheduled", label: scheduleHeading(), items: schItems },
-      ...shown.filter((b) => b.state !== "running").map(batchGroup),
+      ...shown.filter((b) => b.state !== "running" && b.state !== "offline").map(batchGroup),
       { id: "run-failed", key: "run-failed", items: runFailed(snap) },
     ].filter((g) => g.items.length);
   }
@@ -1629,7 +1629,7 @@ function updateBatchRow(c, b, est) {
   const n = b.files.length;
   c.el.dataset.state = b.state;
   // The picture is the running file's, else the first one's.
-  const face = b.live[0] || b.files[0];
+  const face = b.live[0] || b.files.find((d) => d.status === "offline") || b.files[0];
   paintThumbOnce(c, face);
   c.count.textContent = String(n);
   if (c.title.textContent !== b.label) c.title.textContent = b.label;

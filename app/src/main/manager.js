@@ -1445,7 +1445,12 @@ class Manager extends EventEmitter {
       this._syncOffline();
       return;
     }
-    const online = await this.checkOnline();
+    let online = false;
+    try {
+      online = await this.checkOnline({ fresh: true });
+    } catch {
+      online = false;
+    }
     if (this.stopping || !this.offline) return;
     if (!online) {
       this._netTries++;
@@ -1728,11 +1733,23 @@ class Manager extends EventEmitter {
       throw Object.assign(new Error("The download link stopped working. Start the download again from the website."), { retry: false });
     }
     if (route && !route.primary) {
-      const { info } = await this.cache.get(j.url, { fresh: true, sourceAddress: route.address });
+      let info;
+      try {
+        ({ info } = await this.cache.get(j.url, { fresh: true, sourceAddress: route.address }));
+      } catch (e) {
+        if (network.isYtdlpNetworkError(e?.message)) e.network = true;
+        throw e;
+      }
       for (const st of j.streams) st.links = { ...st.links, [route.address]: freshLink(info, st) };
       return;
     }
-    const entry = await this.cache.get(j.url, { fresh: true });
+    let entry;
+    try {
+      entry = await this.cache.get(j.url, { fresh: true });
+    } catch (e) {
+      if (network.isYtdlpNetworkError(e?.message)) e.network = true;
+      throw e;
+    }
     j.infoFile = entry.file;
     for (const st of j.streams) Object.assign(st, freshLink(entry.info, st));
     this.saveSoon();
@@ -2031,9 +2048,10 @@ class Manager extends EventEmitter {
         } else if (code === 0) resolve();
         else {
           const lines = err.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+          const errorMsg = lines.findLast((l) => l.startsWith("ERROR")) || lines.at(-1) || tail.at(-1) || "yt-dlp failed";
           const fullOut = `${tail.join("\n")}\n${err}`;
-          const e = space.toolError(lines.findLast((l) => l.startsWith("ERROR")) || lines.at(-1) || tail.at(-1) || "yt-dlp failed", fullOut);
-          if (network.isYtdlpNetworkError(fullOut)) e.network = true;
+          const e = space.toolError(errorMsg, fullOut);
+          if (network.isYtdlpNetworkError(fullOut, errorMsg)) e.network = true;
           reject(e);
         }
       });

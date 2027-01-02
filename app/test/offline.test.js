@@ -348,6 +348,23 @@ test("a batch does not emit batch-finished while a file waits for connection", a
   assert.equal(finishedEvents, 0);
 });
 
+test("reconnect poller keeps polling after a transient checkOnline throw", async (t) => {
+  const body = randomBytes(1024);
+  const { base } = await fileServer(t, { "/a.bin": { body } });
+  let calls = 0;
+  const { m } = manager(t, {
+    saved: rowsFor(base, ["a"], { status: "offline", downloaded: 256 }),
+    checkOnline: async () => {
+      if (++calls === 1) throw new Error("SystemError: networkInterfaces failed");
+      return true;
+    },
+    netPollMs: 30,
+  });
+  const [done] = await once(m, "finished", { signal: AbortSignal.timeout(5000) });
+  assert.equal(done.id, "a");
+  assert.ok(calls >= 2);
+});
+
 test("segmented worker fails fast into offline instead of waiting through retries", async (t) => {
   const { base } = await fileServer(t, { "/a.bin": { body: randomBytes(1024) } });
   let attempts = 0;
