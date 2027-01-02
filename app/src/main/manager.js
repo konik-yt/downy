@@ -857,7 +857,7 @@ class Manager extends EventEmitter {
 
   // Imports a download that only the browser could fetch (such as blob:, data:, POST or bot-gated files)
   // once Chrome finishes saving it, moving it into Downy's Downloads folder or the one a folder rule names.
-  async importFile({ filepath, url = "", filename = "", mime = "", incognito = false }) {
+  async importFile({ filepath, url = "", fallbackUrl = "", referrer = "", filename = "", mime = "", incognito = false }) {
     if (typeof filepath !== "string" || !filepath.trim() || !path.isAbsolute(filepath)) {
       throw new Error("That file path is not valid");
     }
@@ -909,7 +909,7 @@ class Manager extends EventEmitter {
       status: "done", error: "", filepath: "", created: now, finished: now, resumable: false, mime: String(mime || ""),
     };
     if (incognito) job.incognito = true;
-    await this.applyRules(job, [url]);
+    await this.applyRules(job, [url, fallbackUrl, referrer]);
     const destDir = this.targetDir(job);
     const sameDir = norm(path.dirname(realSrc)) === norm(await realPath(destDir));
     let dest;

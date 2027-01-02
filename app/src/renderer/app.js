@@ -2741,6 +2741,7 @@ function wire() {
   });
 
   wireRules();
+  closeOnOutsideClick($("ruleDialog"));
 
   const checkDialog = $("checkDialog");
   $("checkForm").addEventListener("submit", (e) => {

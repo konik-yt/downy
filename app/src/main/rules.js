@@ -21,9 +21,19 @@ function hostOf(url) {
 
 // Takes what people type or paste: "github.com", "www.github.com", "*.github.com" or a whole link.
 function parseSite(text) {
-  const bare = String(text ?? "").trim().replace(/^https?:\/\//i, "").replace(/^\*\./, "");
-  const host = /^[^\s@]+$/.test(bare) ? hostOf(`http://${bare}`).replace(/^www\./, "") : "";
-  if (!host || host.includes("*")) throw new Error("Enter a website, such as github.com");
+  const raw = String(text ?? "").trim();
+  const scheme = raw.match(/^([a-z][a-z0-9+.-]*):\/\//i);
+  if (scheme && !/^https?$/i.test(scheme[1])) throw new Error("Enter a website, such as github.com");
+  const bare = raw.replace(/^https?:\/\//i, "").replace(/^\*\./, "");
+  let u = null;
+  if (bare && !/\s/.test(bare)) {
+    try {
+      u = new URL(`http://${bare}`);
+    } catch {}
+  }
+  const rawHost = u && !u.username && !u.password ? u.hostname.toLowerCase().replace(/\.$/, "") : "";
+  const host = rawHost.replace(/^www\.(?=[^.]+\.)/, "");
+  if (!host || host === "www" || host.includes("*")) throw new Error("Enter a website, such as github.com");
   return host;
 }
 
@@ -41,8 +51,10 @@ function parseRule(raw) {
   else if (by === "ext") rule.value = parseExts(value);
   else if (by === "type" && TYPE_IDS.includes(value)) rule.value = value;
   else throw new Error("Pick which files the rule is for");
-  if (typeof dir !== "string" || !path.isAbsolute(dir.trim())) throw new Error("Choose a folder for these files");
-  rule.dir = path.resolve(dir.trim());
+  const trimmed = typeof dir === "string" ? dir.trim() : "";
+  const winOk = process.platform !== "win32" || /^[a-z]:[\\/]/i.test(trimmed) || /^\\\\[^\\/?.\s][^\\/]*\\[^\\/]+/.test(trimmed);
+  if (!trimmed || !path.isAbsolute(trimmed) || !winOk) throw new Error("Choose a folder for these files");
+  rule.dir = path.resolve(trimmed);
   return rule;
 }
 
@@ -77,14 +89,35 @@ function matchRule(rules, { name, urls = [] }) {
   return (rules || []).find((r) => fits(r, lower, hosts)) || null;
 }
 
-// The folder a rule gives a file, or "" for Downloads. A rule for a drive that isn't connected is left
-// out, so the file is still saved. An offline network drive can take long to answer, so the wait is short.
+// The folder a rule gives a file, or "" for Downloads. A rule for a drive that isn't connected, or a path
+// blocked by a regular file, is left out so the file is still saved. An offline network drive can take
+// long to answer, so the wait is short.
+async function checkRuleDir(dir) {
+  const root = path.parse(dir).root;
+  await fs.promises.access(root);
+  let cur = dir;
+  for (;;) {
+    try {
+      const st = await fs.promises.stat(cur);
+      return st.isDirectory();
+    } catch (e) {
+      if (e.code === "ENOENT") {
+        const parent = path.dirname(cur);
+        if (parent === cur) return false;
+        cur = parent;
+        continue;
+      }
+      return false;
+    }
+  }
+}
+
 async function ruleDir(rules, file) {
   const rule = matchRule(rules, file);
   if (!rule) return "";
   let timer;
   const there = await Promise.race([
-    fs.promises.access(path.parse(rule.dir).root).then(() => true, () => false),
+    checkRuleDir(rule.dir).catch(() => false),
     new Promise((resolve) => (timer = setTimeout(resolve, DRIVE_WAIT, false))),
   ]);
   clearTimeout(timer);

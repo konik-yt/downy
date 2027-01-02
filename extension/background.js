@@ -338,10 +338,13 @@ async function handOver(id) {
   const [item] = await chrome.downloads.search({ id });
   if (!item || !item.filename) return;
   const mime = item.mime || meta.mime || "";
+  const redirected = item.finalUrl && item.url && item.finalUrl !== item.url;
   try {
     await call("/api/import", {
       filepath: item.filename,
       url: safeUrl(item.finalUrl || item.url || meta.url, mime),
+      ...(redirected ? { fallbackUrl: safeUrl(item.url, mime) } : {}),
+      ...(item.referrer ? { referrer: item.referrer } : {}),
       filename: baseName(item.filename) || meta.filename,
       mime,
       ...(item.incognito || meta.incognito ? { incognito: true } : {}),

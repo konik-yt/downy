@@ -501,7 +501,7 @@ function fit() {
   $("trim").onclick = toggleTrim;
   $("choose").onclick = toggleFiles;
   $("change").onclick = async () => {
-    const r = await downy.promptChooseFolder(dir || view.dir || view.root);
+    const r = await downy.promptChooseFolder((dirEdited || !isGroup() ? dir : view.dir) || view.root);
     if (r.ok && r.data) {
       dir = r.data;
       dirEdited = true;

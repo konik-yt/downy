@@ -9,6 +9,7 @@
   };
   let editing = -1; // the place of the rule being changed, or -1 for a new one
   let dir = "";
+  let saving = false;
 
   const nameOf = (r) => {
     if (r.by === "site") return `Files from ${r.value}`;
@@ -81,17 +82,25 @@
 
   // The main process checks the rule and answers what is wrong with it, which shows in the window.
   async function submit() {
-    const kind = select().value;
-    const rule = { by: TYPED[kind] ? kind : "type", value: TYPED[kind] ? input().value : kind, dir };
-    const rules = state.settings.folderRules;
-    const res = await downy.setSettings({ folderRules: editing < 0 ? [...rules, rule] : rules.with(editing, rule) });
-    if (!res.ok) return showError(res.error);
-    state.settings = res.data;
-    renderSettings();
-    render();
-    defaultHint();
-    $("ruleDialog").close();
-    $("ruleAdd").focus();
+    if (saving) return;
+    saving = true;
+    $("ruleSave").disabled = true;
+    try {
+      const kind = select().value;
+      const rule = { by: TYPED[kind] ? kind : "type", value: TYPED[kind] ? input().value : kind, dir };
+      const rules = state.settings.folderRules;
+      const res = await downy.setSettings({ folderRules: editing < 0 ? [...rules, rule] : rules.with(editing, rule) });
+      if (!res.ok) return showError(res.error);
+      state.settings = res.data;
+      renderSettings();
+      render();
+      defaultHint();
+      $("ruleDialog").close();
+      $("ruleAdd").focus();
+    } finally {
+      saving = false;
+      $("ruleSave").disabled = false;
+    }
   }
 
   window.wireRules = () => {
