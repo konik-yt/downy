@@ -28,7 +28,14 @@ function manager(t, extra = {}) {
     fs.mkdirSync(dataDir, { recursive: true });
     fs.writeFileSync(path.join(dataDir, "downloads.json"), JSON.stringify(extra.saved));
   }
-  const m = new Manager({ dataDir, cache: extra.cache || {}, settings: { get: () => values }, freeBytes: extra.freeBytes || (async () => null) });
+  const m = new Manager({
+    dataDir,
+    cache: extra.cache || {},
+    settings: { get: () => values },
+    freeBytes: extra.freeBytes || (async () => null),
+    ...(extra.checkOnline ? { checkOnline: extra.checkOnline } : {}),
+    ...(extra.netPollMs != null ? { netPollMs: extra.netPollMs } : {}),
+  });
   managersIn.get(root).push(m);
   return { m, root, dataDir, values, downloads: path.join(values.downloadDir, "Downloads") };
 }

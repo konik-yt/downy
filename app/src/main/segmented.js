@@ -9,6 +9,7 @@
 const fs = require("fs");
 const { fetch: boundFetch } = require("undici");
 const { agentFor } = require("./routes");
+const { isNetworkError } = require("./network");
 
 const CHUNK = 10 * 1024 * 1024; // YouTube slows down single requests bigger than about 10 MB.
 const MIN_SPLIT = 1024 * 1024; // do not split segments that have less than 1 MB left per half.
@@ -401,6 +402,11 @@ function runWorkers(st, fh, opts) {
             if (DEAD_CODES.has(errorCode(e)) || e.retry === false || ++attempts > MAX_RETRIES) return die(e);
           } else {
             if (e.retry === false) throw e;
+            if (opts.checkOnline && isNetworkError(e)) {
+              const online = await opts.checkOnline();
+              if (local.signal.aborted) throw new AbortError();
+              if (!online) throw Object.assign(e, { offline: true });
+            }
             if (++attempts > MAX_RETRIES) throw e;
           }
           await sleep(Math.min(500 * 2 ** attempts, 15000), local.signal);
