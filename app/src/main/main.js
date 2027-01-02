@@ -211,6 +211,7 @@ if (!app.requestSingleInstanceLock()) {
   function updateTray(list) {
     if (!tray) return;
     let activeCount = 0;
+    let offlineCount = 0;
     let speed = 0;
     let canPause = false;
     let canResume = false;
@@ -221,6 +222,9 @@ if (!app.requestSingleInstanceLock()) {
         activeCount++;
         speed += d.speed;
         canPause = true;
+      } else if (st === "offline") {
+        offlineCount++;
+        canPause = true;
       } else if (st === "queued") {
         canPause = true;
       } else if (st === "paused") {
@@ -229,7 +233,9 @@ if (!app.requestSingleInstanceLock()) {
     }
     const tip = activeCount
       ? `Downy: ${activeCount} downloading at ${formatSpeed(speed)}`
-      : "Downy: no downloads running";
+      : offlineCount
+        ? "Downy: waiting for connection"
+        : "Downy: no downloads running";
     if (tip !== trayTooltip) {
       trayTooltip = tip;
       tray.setToolTip(tip);
