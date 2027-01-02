@@ -5,7 +5,7 @@ const fs = require("fs");
 const path = require("path");
 const childProcess = require("child_process");
 const fc = require("fast-check");
-const { tempDir } = require("./helpers");
+const { tempDir, waitFor } = require("./helpers");
 
 // formats.js takes execFile when it loads, so the fake goes in first. It records each yt-dlp call.
 const calls = [];
@@ -17,14 +17,12 @@ childProcess.execFile = (bin, args, opts, cb) => {
 const tools = require("../src/main/tools");
 tools.find = () => "yt-dlp";
 tools.jsRuntimeArgs = () => [];
-const { InfoCache, cookieFile, isHttpUrl } = require("../src/main/formats");
+const { InfoCache, cookieFile } = require("../src/main/formats");
 
 // Links as Chrome or a pasted text could give them, including ones that look like options.
-const anyUrl = fc.oneof(
-  fc.webUrl({ withQueryParameters: true, withFragments: true }),
-  fc.string({ maxLength: 30 }),
-  fc.constantFrom("-o x", "--exec=calc", "file:///C:/x", "javascript:alert(1)", "https://x/ --exec calc", "ftp://x/a"),
-);
+const good = fc.oneof(fc.webUrl({ withQueryParameters: true, withFragments: true }), fc.constantFrom("https://x/ --exec calc", "HTTP://X/a"));
+const bad = fc.oneof(fc.string({ maxLength: 30 }), fc.constantFrom("-o x", "--exec=calc", "file:///C:/x", "javascript:alert(1)", "ftp://x/a", "https://"));
+const anyUrl = fc.oneof(good.map((url) => ({ url, http: true })), bad.map((url) => ({ url, http: false })));
 
 // dd4cae2: yt-dlp loaded a yt-dlp.conf from the folder it ran in.
 // ae762d7: a link starting with "-" was read as an option, and anything but http(s) reached yt-dlp.
@@ -32,10 +30,10 @@ const anyUrl = fc.oneof(
 test("yt-dlp never loads a config file, reads the link only as a link and only gets http(s) links", async (t) => {
   const cache = new InfoCache(tempDir(t));
   const cookie = fc.record({ name: fc.string({ minLength: 1 }), domain: fc.domain(), value: fc.string() });
-  await fc.assert(fc.asyncProperty(anyUrl, fc.array(cookie, { maxLength: 3 }), fc.boolean(), async (url, cookies, flat) => {
+  await fc.assert(fc.asyncProperty(anyUrl, fc.array(cookie, { maxLength: 3 }), fc.boolean(), async ({ url, http }, cookies, flat) => {
     calls.length = 0;
     const run = cache.extract(url, cookies, undefined, flat);
-    if (!isHttpUrl(url)) {
+    if (!http) {
       await assert.rejects(run);
       assert.equal(calls.length, 0, "yt-dlp ran for a link that is not http(s)");
       return;
@@ -47,8 +45,7 @@ test("yt-dlp never loads a config file, reads the link only as a link and only g
     assert.equal(args.indexOf(url), args.length - 1, "the link shows up once, after --");
     if (cookies.length) {
       assert.ok(jarExisted && path.dirname(jar) === cache.dir);
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      assert.equal(fs.existsSync(jar), false, "the cookie file is gone after yt-dlp");
+      await waitFor(() => !fs.existsSync(jar), "the cookie file was gone after yt-dlp");
     } else assert.equal(jar, null);
   }), { numRuns: 300 });
 });

@@ -14,6 +14,25 @@ What changed for people who use Downy. The Release workflow copies the section f
 ### Fixed
 
 - The Download and schedule buttons next to the link box take the first click. While the list had downloads, a click could be lost because the buttons moved up as you pressed.
+- Closing the sleep or shut down countdown now cancels it, and the countdown always shows first, also right after a restart. Downy saves your downloads before it shuts Windows down.
+- Two downloads that finish at the same moment under the same name no longer overwrite or delete each other's file. Unpacking one file from a ZIP no longer deletes a file that another program saved under that name.
+- Settings closes again when the speed limit is under 1 MB/s or a schedule time is empty. Selecting text in it and letting go outside no longer closes it.
+- A file left out of the confirm window no longer puts its name or ZIP file list on the next one, and cancelling right after you click Download works.
+- The link, paste and playlist pickers no longer add downloads twice or get stuck after a failed check.
+- YouTube downloads work when Deno or Node was installed by winget but is not on PATH.
+- Videos without sound offer every quality, generated captions no longer go missing on some videos, and pasted YouTube embed links work.
+- Downy forgets a site's cookies after use, and deletes cookie files left behind by a crash.
+- Clicking a notification finds files far down the Finished list, and an expanded day stays expanded when another file finishes.
+- A damaged value in `settings.json` no longer breaks the other settings.
+- The Download this video menu no longer hangs on "Reading formats…" after an error, and the extension popup no longer shows blank sizes and speeds.
+- Videos and links in incognito tabs use the incognito window's cookies, never your normal profile's.
+- `downy` shows sizes such as 100 KB correctly instead of as 1 KB, reports a wrong `DOWNY_APP` path, and reads `DOWNY_` variables from WSL.
+- `downy` keeps quotes and empty arguments on PowerShell 7.0 and 7.1.
+
+### Changed
+
+- The extension needs Chrome 102 or later.
+- The local API answers 400 to a request body that is not a JSON object, and no longer has `/api/remove` and `/api/clear`, which nothing used. `/api/cli/remove` and `/api/cli/clear` stay.
 
 ## 3.5.3
 

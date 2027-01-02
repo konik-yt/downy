@@ -3,23 +3,11 @@ const assert = require("node:assert/strict");
 const fs = require("fs");
 const path = require("path");
 const { once } = require("events");
-const { Manager } = require("../src/main/manager");
 const { readZip, chooseEntries } = require("../src/main/zip");
-const { fileServer, randomBytes, makeZip, tempDir } = require("./helpers");
+const { fileServer, randomBytes, makeZip } = require("./helpers");
+const { manager, until } = require("./manager-helpers");
 
 const MB = 1024 * 1024;
-
-function manager(t, root) {
-  const values = { downloadDir: path.join(root, "Downy"), connections: 4, maxActive: 3, organize: true };
-  const m = new Manager({ dataDir: path.join(root, "data"), cache: {}, settings: { get: () => values } });
-  t.after(() => m.shutdown());
-  return { m, downloads: path.join(values.downloadDir, "Downloads"), parts: path.join(root, "data", "parts") };
-}
-
-const until = async (check, what) => {
-  for (let i = 0; i < 200 && !check(); i++) await new Promise((r) => setTimeout(r, 25));
-  assert.ok(check(), what);
-};
 
 // Five entries, big ones between and after the chosen two so the gaps are not worth fetching.
 const ENTRIES = [
@@ -40,7 +28,7 @@ async function zipDraft(m, base) {
 test("a ZIP job fetches only the chosen entries and unpacks them inside a folder named after the archive", async (t) => {
   const { body, entries } = makeZip(ENTRIES);
   const { base, log } = await fileServer(t, { "/Pack.zip": { body, type: "application/zip" } });
-  const { m, downloads, parts } = manager(t, tempDir(t));
+  const { m, downloads } = manager(t);
 
   const { draft, dir } = await zipDraft(m, base);
   const finished = once(m, "finished");
@@ -54,7 +42,7 @@ test("a ZIP job fetches only the chosen entries and unpacks them inside a folder
   assert.ok(fs.readFileSync(path.join(folder, "evil.txt")).equals(entries[1].data), "../evil.txt lands inside the folder");
   assert.ok(fs.readFileSync(path.join(folder, "nested", "deeper", "data.bin")).equals(entries[3].data));
   assert.deepEqual(fs.readdirSync(downloads), ["Pack"], "nothing lands beside the folder");
-  assert.deepEqual(fs.readdirSync(parts), [], "the run files are gone");
+  assert.deepEqual(fs.readdirSync(m.partsDir()), [], "the run files are gone");
 
   // Every byte asked for is the probe's first byte, the directory reads at the end, or a chosen span.
   const spanOf = (k) => [entries[k].offset, entries[k + 1].offset - 1];
@@ -77,7 +65,7 @@ test("a ZIP job with a damaged entry fails with a clear error and leaves no fold
   const list = ENTRIES.map((e, k) => (k === 3 ? { ...e, crc: 0x12345678 } : e));
   const { body } = makeZip(list);
   const { base } = await fileServer(t, { "/Pack.zip": { body } });
-  const { m, downloads } = manager(t, tempDir(t));
+  const { m, downloads } = manager(t);
 
   const { draft, dir } = await zipDraft(m, base);
   const failed = once(m, "failed");
@@ -88,11 +76,37 @@ test("a ZIP job with a damaged entry fails with a clear error and leaves no fold
   assert.deepEqual(fs.readdirSync(downloads), []);
 });
 
+test("two ZIP jobs that unpack a file with the same name together both keep it", async (t) => {
+  const zips = ["one", "two"].map((data) => makeZip([{ name: "note.txt", data }, { name: "rest.bin", data: randomBytes(1.5 * MB) }]).body);
+  const { base } = await fileServer(t, { "/1/Pack.zip": { body: zips[0] }, "/2/Pack.zip": { body: zips[1] } });
+  const { m, downloads } = manager(t);
+  const chosen = [];
+  for (const k of [1, 2]) {
+    const { draft, dir } = await zipDraft(m, `${base}/${k}`);
+    chosen.push(chooseEntries(draft, dir, [0]));
+  }
+
+  // Neither job writes its file before both have picked a name.
+  const { writeFile } = fs.promises;
+  let waiting = 0;
+  let go;
+  const both = new Promise((resolve) => (go = resolve));
+  t.mock.method(fs.promises, "writeFile", async (...args) => {
+    if (++waiting === 2) go();
+    await both;
+    return writeFile(...args);
+  });
+  const jobs = chosen.map((c) => m.commit(c));
+  await until(m, (s) => jobs.every((j) => ["done", "error"].includes(s[j.id])));
+  assert.deepEqual(jobs.map((j) => m.get(j.id).error), ["", ""]);
+  assert.deepEqual(jobs.map((j) => fs.readFileSync(m.get(j.id).filepath, "utf8")), ["one", "two"]);
+  assert.deepEqual(fs.readdirSync(downloads).sort(), ["note (2).txt", "note.txt"]);
+});
+
 test("a ZIP job pauses, comes back after a restart and finishes", async (t) => {
   const { body, entries } = makeZip(ENTRIES);
   const server = await fileServer(t, { "/Pack.zip": { body } });
-  const root = tempDir(t);
-  const first = manager(t, root);
+  const first = manager(t);
 
   const { draft, dir } = await zipDraft(first.m, server.base);
   const asked = server.log.length;
@@ -101,10 +115,10 @@ test("a ZIP job pauses, comes back after a restart and finishes", async (t) => {
   await server.asked("/Pack.zip", asked + 1);
   first.m.pause(job.id);
   server.release("/Pack.zip");
-  await until(() => first.m.get(job.id).status === "paused", "the job paused");
+  await until(first.m, (s) => s[job.id] === "paused");
   await first.m.shutdown();
 
-  const again = manager(t, root);
+  const again = manager(t, { root: first.root });
   assert.equal(again.m.get(job.id).status, "paused");
   assert.equal(again.m.get(job.id).zip.entries[0].name, "nested/deeper/data.bin");
   const finished = once(again.m, "finished");
@@ -119,7 +133,7 @@ test("readZip leaves a link as a plain download when it can't list the files", a
   const one = makeZip([{ name: "only.txt", data: "one file" }]).body;
   const ranged = await fileServer(t, { "/Pack.zip": { body }, "/fake.zip": { body: randomBytes(4000) }, "/One.zip": { body: one } });
   const plain = await fileServer(t, { "/Pack.zip": { body } }, { ranges: false });
-  const { m } = manager(t, tempDir(t));
+  const { m } = manager(t);
 
   assert.equal(await readZip(await m.draftFile({ url: `${plain.base}/Pack.zip` })), null, "no Range support");
   assert.equal(await readZip(await m.draftFile({ url: `${ranged.base}/fake.zip` })), null, "not a ZIP inside");

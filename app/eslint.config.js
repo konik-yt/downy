@@ -50,18 +50,14 @@ module.exports = [
     rules,
   },
   {
-    // Plain scripts that share one window: preload.js gives them `downy`, and icons.js
-    // sets icon() and paintIcons() for the others, names.js sets batchName(),
-    // sort.js sets newestFirst() and finishedOrder(), times.js sets formatTime() and
-    // timeInWords(), filetree.js sets fileTree(), trimmer.js sets trimmer(), playlist.js sets
-    // openPlaylist(), renderPlaylist() and playlistLink(), and motion.js sets
-    // roll(), morph(), popIcon() and placePill().
+    // Plain scripts that share one window: preload.js gives them `downy`, and each script
+    // uses functions the others define.
     basePath: ROOT,
     files: ["app/src/renderer/**/*.js"],
     languageOptions: {
       ecmaVersion: 2024,
       sourceType: "script",
-      globals: { ...globals.browser, downy: "readonly", icon: "readonly", paintIcons: "readonly", batchName: "readonly", newestFirst: "readonly", finishedOrder: "readonly", formatTime: "readonly", timeInWords: "readonly", fileTree: "readonly", trimmer: "readonly", openPlaylist: "readonly", renderPlaylist: "readonly", playlistLink: "readonly", openGrab: "readonly", renderGrab: "readonly", openPaste: "readonly", renderPaste: "readonly", cancelPaste: "readonly", dupeNote: "readonly", dupeAction: "readonly", roll: "readonly", morph: "readonly", popIcon: "readonly", placePill: "readonly" },
+      globals: { ...globals.browser, downy: "readonly", $: "readonly", el: "readonly", formatSize: "readonly", icon: "readonly", paintIcons: "readonly", batchName: "readonly", newestFirst: "readonly", finishedOrder: "readonly", formatTime: "readonly", timeInWords: "readonly", fileTree: "readonly", fillSubs: "readonly", trimmer: "readonly", pickHead: "readonly", shortQuality: "readonly", qualityGrid: "readonly", checkList: "readonly", fillLinkRow: "readonly", videoThumb: "readonly", openBatch: "readonly", sendLinks: "readonly", openPlaylist: "readonly", renderPlaylist: "readonly", playlistLink: "readonly", openGrab: "readonly", renderGrab: "readonly", openPaste: "readonly", renderPaste: "readonly", cancelPaste: "readonly", dupeNote: "readonly", dupeAction: "readonly", roll: "readonly", morph: "readonly", popIcon: "readonly", placePill: "readonly" },
     },
     // A page's own function may share a name with a newer browser global, like when().
     rules: { ...rules, "no-redeclare": ["error", { builtinGlobals: false }] },

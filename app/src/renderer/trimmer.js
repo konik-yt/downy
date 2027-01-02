@@ -3,7 +3,7 @@
 // Apple Photos. Drag a handle, drag the middle to move the whole part, or click the strip to bring
 // the nearest end there. On a handle, the arrow keys move one second, with Shift ten.
 //
-// trimmer({ duration, storyboard, onChange, screen }) returns { el, range }.
+// trimmer({ duration, storyboard, onChange, screen }) returns { el }.
 // storyboard comes from formats.js, or is null when the site has none, and then the strip is plain.
 // onChange({ start, end }) runs when a drag ends or a key moves a handle.
 // screen is an optional canvas that shows the frame under the handle while it moves. Without it,
@@ -15,19 +15,14 @@ window.trimmer = ({ duration, storyboard, onChange, screen = null }) => {
   const sb = storyboard;
   const sheets = new Map(); // url -> Image, loaded as frames are needed
 
-  const make = (tag, cls) => {
-    const e = document.createElement(tag);
-    if (cls) e.className = cls;
-    return e;
-  };
-  const el = make("div", "trim");
-  const track = make("div", "trim-track");
-  const strip = make("canvas", "trim-strip");
-  const shadeL = make("div", "trim-shade l");
-  const shadeR = make("div", "trim-shade r");
-  const sel = make("div", "trim-sel");
+  const root = el("div", "trim");
+  const track = el("div", "trim-track");
+  const strip = el("canvas", "trim-strip");
+  const shadeL = el("div", "trim-shade l");
+  const shadeR = el("div", "trim-shade r");
+  const sel = el("div", "trim-sel");
   const handles = ["start", "end"].map((side) => {
-    const h = make("div", `trim-handle ${side}`);
+    const h = el("div", `trim-handle ${side}`);
     h.tabIndex = 0;
     h.setAttribute("role", "slider");
     h.setAttribute("aria-label", side === "start" ? "Start of the part to download" : "End of the part to download");
@@ -36,21 +31,21 @@ window.trimmer = ({ duration, storyboard, onChange, screen = null }) => {
     h.dataset.side = side;
     return h;
   });
-  const bubble = make("div", "trim-bubble");
-  const bubbleFrame = make("canvas");
-  const bubbleTime = make("span");
+  const bubble = el("div", "trim-bubble");
+  const bubbleFrame = el("canvas");
+  const bubbleTime = el("span");
   bubble.append(bubbleFrame, bubbleTime);
   if (screen || !sb) bubbleFrame.hidden = true;
   sel.append(...handles);
   track.append(strip, shadeL, shadeR, sel, bubble);
-  const times = make("div", "trim-times");
+  const times = el("div", "trim-times");
   // The ends of the strip at the sides, and the part to keep in the middle.
-  const [tStart, tLength, tEnd] = ["span", "b", "span"].map((t) => make(t));
+  const [tStart, tLength, tEnd] = ["span", "b", "span"].map((t) => el(t));
   tStart.textContent = formatTime(0);
   tEnd.textContent = formatTime(max);
   tLength.setAttribute("aria-live", "polite");
   times.append(tStart, tLength, tEnd);
-  el.append(track, times);
+  root.append(track, times);
 
   // ------------------------------------------------------------ frames
 
@@ -60,7 +55,7 @@ window.trimmer = ({ duration, storyboard, onChange, screen = null }) => {
       img.referrerPolicy = "no-referrer";
       img.onload = () => {
         drawStrip();
-        if (screen?.dataset.t) drawFrame(screen, Number(screen.dataset.t));
+        if (scrubbed != null) drawFrame(screen || bubbleFrame, scrubbed);
       };
       img.src = url;
       sheets.set(url, img);
@@ -113,7 +108,6 @@ window.trimmer = ({ duration, storyboard, onChange, screen = null }) => {
   }
 
   function drawFrame(canvas, t) {
-    canvas.dataset.t = String(t);
     if (!sb) return;
     const ctx = fit(canvas);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -137,17 +131,18 @@ window.trimmer = ({ duration, storyboard, onChange, screen = null }) => {
       h.setAttribute("aria-valuetext", formatTime(t));
     }
     tLength.textContent = start === 0 && end === max ? "Drag an end to trim" : `${formatTime(start)} to ${formatTime(end)}, ${timeInWords(end - start)}`;
-    el.classList.toggle("cut", start > 0 || end < max);
+    root.classList.toggle("cut", start > 0 || end < max);
   }
 
+  let scrubbed = null;
   // Shows the frame and the time at t while something moves, or hides them when t is null.
-  function scrub(t, side) {
+  function scrub(t) {
+    scrubbed = t;
     bubble.classList.toggle("on", t != null);
     screen?.classList.toggle("on", t != null);
     if (t == null) return;
     bubbleTime.textContent = formatTime(t);
     bubble.style.left = pct(t);
-    bubble.dataset.side = side;
     if (screen) drawFrame(screen, t);
     else if (sb) drawFrame(bubbleFrame, t);
   }
@@ -172,17 +167,17 @@ window.trimmer = ({ duration, storyboard, onChange, screen = null }) => {
     const handle = e.target.closest(".trim-handle");
     const t = timeAt(e.clientX);
     if (handle) drag = { side: handle.dataset.side, grab: t - (handle.dataset.side === "start" ? start : end) };
-    else if (e.target === sel) drag = { side: "both", grab: t - start, length: end - start };
+    else if (e.target === sel && end - start < max) drag = { side: "both", grab: t - start, length: end - start }; // the whole video has no room to move
     else {
       drag = { side: Math.abs(t - start) < Math.abs(t - end) ? "start" : "end", grab: 0 };
       move(drag.side, t);
     }
     (handle || track).setPointerCapture(e.pointerId);
     (handle || handles[drag.side === "end" ? 1 : 0]).focus({ preventScroll: true });
-    el.classList.add("dragging");
-    scrub(drag.side === "end" ? end : start, drag.side);
+    root.classList.add("dragging");
+    scrub(drag.side === "end" ? end : start);
   });
-  el.addEventListener("pointermove", (e) => {
+  root.addEventListener("pointermove", (e) => {
     if (!drag) return;
     const t = timeAt(e.clientX) - drag.grab;
     if (drag.side === "both") {
@@ -190,18 +185,18 @@ window.trimmer = ({ duration, storyboard, onChange, screen = null }) => {
       end = start + drag.length;
       paint();
     } else move(drag.side, t);
-    scrub(drag.side === "end" ? end : start, drag.side);
+    scrub(drag.side === "end" ? end : start);
   });
   const release = () => {
     if (!drag) return;
     drag = null;
-    el.classList.remove("dragging");
+    root.classList.remove("dragging");
     scrub(null);
     onChange?.({ start, end });
   };
-  el.addEventListener("pointerup", release);
-  el.addEventListener("pointercancel", release);
-  el.addEventListener("lostpointercapture", release);
+  root.addEventListener("pointerup", release);
+  root.addEventListener("pointercancel", release);
+  root.addEventListener("lostpointercapture", release);
 
   for (const h of handles) {
     h.addEventListener("keydown", (e) => {
@@ -217,5 +212,5 @@ window.trimmer = ({ duration, storyboard, onChange, screen = null }) => {
   }
 
   paint();
-  return { el, range: () => ({ start, end }) };
+  return { el: root };
 };

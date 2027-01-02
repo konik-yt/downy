@@ -2,7 +2,7 @@
 const fs = require("fs");
 const path = require("path");
 const { EXIT, CliError } = require("./errors");
-const { parseArgs } = require("./parse");
+const { parseArgs, findOption, COMMANDS, GLOBAL_OPTIONS } = require("./parse");
 const { completionScript } = require("./completion");
 const {
   formatDownloadDetail,
@@ -27,16 +27,20 @@ function readVersion() {
   return "0.0.0";
 }
 
+// Picks the error format when parseArgs throws, so it reads --json even after the word that failed.
 function detectJsonMode(argv, stdoutIsTTY) {
-  let override = null;
-  if (Array.isArray(argv)) {
-    for (const token of argv) {
-      if (token === "--") break;
-      if (token === "--json") override = true;
-      else if (token === "--no-json") override = false;
-    }
+  let json = !stdoutIsTTY;
+  let command = null;
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i];
+    if (token === "--") break;
+    if (token === "--json") json = true;
+    else if (token === "--no-json") json = false;
+    else if (!token.startsWith("-")) command ??= COMMANDS.get(token);
+    // The next word is this option's value.
+    else if (findOption([...GLOBAL_OPTIONS, ...(command?.options ?? [])], token)?.parse) i += 1;
   }
-  return override !== null ? override : !stdoutIsTTY;
+  return json;
 }
 
 async function run(argv = [], io = {}) {
@@ -65,7 +69,7 @@ async function run(argv = [], io = {}) {
     }
 
     if (parsed.command === "completion") {
-      stdout.write(`${completionScript(parsed.options.shell)}\n`);
+      stdout.write(`${completionScript()}\n`);
       return EXIT.OK;
     }
 
@@ -78,93 +82,55 @@ async function run(argv = [], io = {}) {
 
     try {
       const opts = parsed.options;
+      const waitOpts = opts.timeoutMs != null ? { timeoutMs: opts.timeoutMs } : {};
+      const print = (data, human) => stdout.write(`${jsonMode ? JSON.stringify(data) : human()}\n`);
 
       if (parsed.command === "add") {
-        const payload = { url: opts.url };
-        if (opts.dir != null) payload.dir = opts.dir;
-        if (opts.name != null) payload.name = opts.name;
-        if (opts.connections != null) payload.connections = opts.connections;
-        if (opts.limit != null) payload.limit = opts.limit;
-
-        const added = await client.add(payload);
-        const result = opts.wait
-          ? await client.wait(added.id, opts.timeoutMs != null ? { timeoutMs: opts.timeoutMs } : {})
-          : added;
-
-        if (jsonMode) stdout.write(`${JSON.stringify(result)}\n`);
-        else if (opts.wait) stdout.write(`${formatDownloadDetail(result)}\n`);
-        else stdout.write(`${result.id}\n`);
-        return EXIT.OK;
-      }
-
-      if (parsed.command === "list") {
+        const added = await client.add(opts);
+        if (opts.wait) {
+          const d = await client.wait(added.id, waitOpts);
+          print(d, () => formatDownloadDetail(d));
+        } else {
+          print(added, () => added.id);
+        }
+      } else if (parsed.command === "list") {
         const listOpts = !opts.status && opts.limit != null ? { limit: opts.limit } : {};
         let rows = await client.list(listOpts);
         if (opts.status) {
           rows = rows.filter((d) => opts.status.includes(String(d.state || "").toLowerCase()));
           if (opts.limit != null) rows = rows.slice(0, opts.limit);
         }
-        if (jsonMode) stdout.write(`${JSON.stringify(rows)}\n`);
-        else stdout.write(`${formatDownloadTable(rows)}\n`);
-        return EXIT.OK;
-      }
-
-      if (parsed.command === "status") {
+        print(rows, () => formatDownloadTable(rows));
+      } else if (parsed.command === "status") {
         const d = await client.get(opts.id);
-        if (jsonMode) stdout.write(`${JSON.stringify(d)}\n`);
-        else stdout.write(`${formatDownloadDetail(d)}\n`);
-        return EXIT.OK;
-      }
-
-      if (parsed.command === "pause") {
-        const res = await client.pause(opts.all ? { all: true } : { id: opts.id });
-        if (jsonMode) stdout.write(`${JSON.stringify(res)}\n`);
-        else if (opts.all) stdout.write(`Paused all downloads (${res.count ?? 0}).\n`);
-        else stdout.write(res.state === "paused" ? `Paused ${res.id}.\n` : `Download ${res.id} is ${res.state}.\n`);
-        return EXIT.OK;
-      }
-
-      if (parsed.command === "resume") {
-        const res = await client.resume(opts.all ? { all: true } : { id: opts.id });
-        if (jsonMode) stdout.write(`${JSON.stringify(res)}\n`);
-        else if (opts.all) stdout.write(`Resumed all paused downloads (${res.count ?? 0}).\n`);
-        else stdout.write(res.state === "queued" || res.state === "downloading" ? `Resumed ${res.id} (${res.state}).\n` : `Download ${res.id} is ${res.state}.\n`);
-        return EXIT.OK;
-      }
-
-      if (parsed.command === "cancel") {
+        print(d, () => formatDownloadDetail(d));
+      } else if (parsed.command === "pause") {
+        const res = await client.pause(opts);
+        print(res, () => {
+          if (opts.all) return `Paused all downloads (${res.count ?? 0}).`;
+          return res.state === "paused" ? `Paused ${res.id}.` : `Download ${res.id} is ${res.state}.`;
+        });
+      } else if (parsed.command === "resume") {
+        const res = await client.resume(opts);
+        print(res, () => {
+          if (opts.all) return `Resumed all paused downloads (${res.count ?? 0}).`;
+          return res.state === "queued" || res.state === "downloading" ? `Resumed ${res.id} (${res.state}).` : `Download ${res.id} is ${res.state}.`;
+        });
+      } else if (parsed.command === "cancel") {
         const d = await client.cancel(opts.id);
-        if (jsonMode) stdout.write(`${JSON.stringify(d)}\n`);
-        else stdout.write(d.state === "cancelled" ? `Cancelled ${d.id}.\n` : `Download ${d.id} is ${d.state}.\n`);
-        return EXIT.OK;
-      }
-
-      if (parsed.command === "remove") {
+        print(d, () => (d.state === "cancelled" ? `Cancelled ${d.id}.` : `Download ${d.id} is ${d.state}.`));
+      } else if (parsed.command === "remove") {
         const d = await client.remove(opts.id);
-        if (jsonMode) stdout.write(`${JSON.stringify(d)}\n`);
-        else stdout.write(`Removed ${d.id}.\n`);
-        return EXIT.OK;
-      }
-
-      if (parsed.command === "clear") {
+        print(d, () => `Removed ${d.id}.`);
+      } else if (parsed.command === "clear") {
         const res = await client.clear(opts.status);
-        if (jsonMode) stdout.write(`${JSON.stringify(res)}\n`);
-        else {
-          const what = opts.status === "done" ? "finished" : opts.status === "failed" ? "failed" : "finished and failed";
-          stdout.write(`Cleared ${res.count} ${what} download${res.count === 1 ? "" : "s"} from the list.\n`);
-        }
-        return EXIT.OK;
-      }
-
-      if (parsed.command === "wait") {
-        const waitOpts = opts.timeoutMs != null ? { timeoutMs: opts.timeoutMs } : {};
+        const what = opts.status === "done" ? "finished" : opts.status === "failed" ? "failed" : "finished and failed";
+        print(res, () => `Cleared ${res.count} ${what} download${res.count === 1 ? "" : "s"} from the list.`);
+      } else if (parsed.command === "wait") {
         const d = await client.wait(opts.id, waitOpts);
-        if (jsonMode) stdout.write(`${JSON.stringify(d)}\n`);
-        else stdout.write(`${formatDownloadDetail(d)}\n`);
-        return EXIT.OK;
+        print(d, () => formatDownloadDetail(d));
       }
-
-      throw new CliError(`Unknown command: ${parsed.command}`, { code: "USAGE", exitCode: EXIT.USAGE });
+      return EXIT.OK;
     } finally {
       client.close?.();
     }
@@ -174,7 +140,7 @@ async function run(argv = [], io = {}) {
   }
 }
 
-module.exports = { run, readVersion };
+module.exports = { run };
 
 if (require.main === module) {
   run(process.argv.slice(2)).then((code) => {

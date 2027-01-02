@@ -22,6 +22,7 @@ const { ListDelta } = require("./delta");
 const { ChecksumCheck } = require("./checksum");
 
 const ASSETS = path.join(__dirname, "..", "renderer", "assets");
+const WEB_PREFERENCES = { preload: path.join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false, sandbox: true };
 
 app.setAppUserModelId("dev.downy.app");
 if (testVar("DOWNY_USER_DATA")) app.setPath("userData", testVar("DOWNY_USER_DATA"));
@@ -66,12 +67,7 @@ if (!app.requestSingleInstanceLock()) {
       backgroundColor: "#000000",
       title: "Downy",
       icon: icon("icon.png"),
-      webPreferences: {
-        preload: path.join(__dirname, "preload.js"),
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: true,
-      },
+      webPreferences: WEB_PREFERENCES,
     });
     win.removeMenu();
     // A new or reloaded page has no rows yet, so the next update sends all of them.
@@ -81,16 +77,20 @@ if (!app.requestSingleInstanceLock()) {
       if (!startHidden || (!startTray && !settings.get().onboarded)) win.show(); // the first run always shows the welcome screen
     });
     if (testVar("DOWNY_SCREENSHOT")) {
+      const page = win.webContents;
       const shoot = async (n) => {
-        const img = await win.webContents.capturePage();
+        const img = await page.capturePage();
         fs.writeFileSync(`${testVar("DOWNY_SCREENSHOT")}-${n}.png`, img.toPNG());
       };
       let n = 0;
-      win.webContents.on("console-message", (e) => console.log("[renderer]", e.message));
-      win.webContents.once("did-finish-load", () => {
-        if (testVar("DOWNY_EVAL")) setTimeout(() => win.webContents.executeJavaScript(testVar("DOWNY_EVAL")), 800);
-        setTimeout(() => shoot(n++), 1500);
-        setInterval(() => shoot(n++), Number(testVar("DOWNY_SCREENSHOT_EVERY") || 4000));
+      page.on("console-message", (e) => console.log("[renderer]", e.message));
+      page.once("did-finish-load", () => {
+        const timers = [
+          setTimeout(() => shoot(n++), 1500),
+          setInterval(() => shoot(n++), Number(testVar("DOWNY_SCREENSHOT_EVERY")) || 4000),
+        ];
+        if (testVar("DOWNY_EVAL")) timers.push(setTimeout(() => page.executeJavaScript(testVar("DOWNY_EVAL")), 800));
+        win?.once("closed", () => timers.forEach(clearTimeout)); // clears the interval too
       });
     }
     win.on("close", (e) => {
@@ -137,12 +137,7 @@ if (!app.requestSingleInstanceLock()) {
       show: false,
       title: "Downy",
       icon: icon("icon.png"),
-      webPreferences: {
-        preload: path.join(__dirname, "preload.js"),
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: true,
-      },
+      webPreferences: WEB_PREFERENCES,
     });
     countdownWin.removeMenu();
     countdownWin.loadFile(path.join(__dirname, "..", "renderer", "countdown.html"));
@@ -150,14 +145,12 @@ if (!app.requestSingleInstanceLock()) {
       countdownWin?.show();
       countdownWin?.focus();
     });
+    // Closing the window any other way than Cancel, such as Alt+F4, cancels too. When Downy closes
+    // it, the countdown is already over and this does nothing.
     countdownWin.on("closed", () => {
       countdownWin = null;
+      scheduler.cancelCountdown();
     });
-  }
-
-  function closeCountdown() {
-    if (!countdownWin) return;
-    countdownWin.close();
   }
 
   function show(focusId) {
@@ -165,16 +158,19 @@ if (!app.requestSingleInstanceLock()) {
     if (win.isMinimized()) win.restore();
     win.show();
     win.focus();
-    if (focusId) win.webContents.send("focus-download", focusId);
+    if (focusId) whenLoaded(() => win?.webContents.send("focus-download", focusId));
   }
 
-  // Opens the playlist picker for a link the extension sent. A window that was just created
-  // has no page to receive it yet.
-  function showPlaylist(url) {
-    show();
-    const send = () => win?.webContents.send("playlist", url);
+  // A window that was just created has no page to receive a message yet.
+  function whenLoaded(send) {
     if (win.webContents.isLoading()) win.webContents.once("did-finish-load", send);
     else send();
+  }
+
+  // Opens the playlist picker for a link the extension sent.
+  function showPlaylist(url) {
+    show();
+    whenLoaded(() => win?.webContents.send("playlist", url));
   }
 
   // The last page from the link grabber: { listing, cookies, userAgent }. Cookies stay in memory only.
@@ -189,15 +185,14 @@ if (!app.requestSingleInstanceLock()) {
       have = g.listing.entries.filter((e) => owned.has(e.url)).map((e) => e.id);
     }
     show();
-    const send = () => win?.webContents.send("grab", { ...g.listing, have });
-    if (win.webContents.isLoading()) win.webContents.once("did-finish-load", send);
-    else send();
+    whenLoaded(() => win?.webContents.send("grab", { ...g.listing, have }));
   }
 
   function reveal(id, select = true) {
-    const j = id && manager.get(id);
-    if (select && j?.filepath && fs.existsSync(j.filepath)) shell.showItemInFolder(j.filepath);
-    else if (j?.filepath) openFolder(path.dirname(j.filepath));
+    const file = id && manager.get(id)?.filepath;
+    if (select && file && fs.existsSync(file)) shell.showItemInFolder(file);
+    // The user may have picked a folder outside the download folder, which openFolder() refuses.
+    else if (file && fs.existsSync(path.dirname(file))) shell.openPath(path.dirname(file));
     else openFolder();
   }
 
@@ -205,7 +200,8 @@ if (!app.requestSingleInstanceLock()) {
   function openFolder(folder) {
     const root = path.resolve(settings.get().downloadDir);
     let dir = folder ? path.resolve(root, folder) : root;
-    if (dir !== root && !dir.startsWith(root + path.sep)) dir = root;
+    const inside = path.relative(root, dir);
+    if (path.isAbsolute(inside) || inside.split(path.sep)[0] === "..") dir = root;
     fs.mkdirSync(dir, { recursive: true });
     shell.openPath(dir);
   }
@@ -286,7 +282,14 @@ if (!app.requestSingleInstanceLock()) {
     settings = new Settings(dataDir);
     cache = new InfoCache(path.join(dataDir, "cache"));
     manager = new Manager({ dataDir, cache, settings });
-    scheduler = new Scheduler({ dataDir, manager, power: realPower({ quit: () => app.quit() }) });
+    const power = realPower({
+      save: saveForExit,
+      quit: (err) => {
+        if (err) dialog.showErrorBox("Downy could not shut down Windows", `Your downloads are saved and Downy closes now.\n\n${err.message}`);
+        app.exit(0);
+      },
+    });
+    scheduler = new Scheduler({ dataDir, manager, power });
     cache.prune(manager.infoFiles());
     prompts = new Prompts({
       manager, cache, settings, icon: icon("icon.png"),
@@ -319,37 +322,34 @@ if (!app.requestSingleInstanceLock()) {
     });
     scheduler.on("change", (view) => {
       win?.webContents.send("schedule", view);
+      for (const box of prompts.boxes) box.win?.webContents.send("schedule", view);
       if (view.countdown) {
         openCountdown();
         countdownWin?.webContents.send("schedule", view);
-      } else {
-        countdownWin?.webContents.send("schedule", view);
-        closeCountdown();
-      }
+      } else countdownWin?.close();
       applyLogin();
     });
+    scheduler.start();
+    const notify = (title, body, onClick) => {
+      if (!settings.get().notify || !Notification.isSupported()) return;
+      const n = new Notification({ title, body, icon: path.join(ASSETS, "icon.png") });
+      n.on("click", onClick);
+      n.show();
+    };
     // Files in a batch get one notification when the batch ends, not one each.
     manager.on("finished", (d) => {
-      if (d.batch || !settings.get().notify || !Notification.isSupported()) return;
+      if (d.batch) return;
       // A folder the user picked outside the download folder ("Other") goes by its own name.
       const where = d.dir === "Other" ? path.basename(path.dirname(d.filepath)) : (d.dir || d.folder).replace(/\//g, " / ");
       const body = [d.title, `Saved to ${where}`, d.note].filter(Boolean).join("\n");
-      const n = new Notification({ title: "Download saved", body, icon: path.join(ASSETS, "icon.png") });
-      n.on("click", () => reveal(d.id));
-      n.show();
+      notify("Download saved", body, () => reveal(d.id));
     });
     manager.on("failed", (d) => {
-      if (d.batch || !settings.get().notify || !Notification.isSupported()) return;
-      const n = new Notification({ title: "Download failed", body: `${d.title}\n${d.error}`, icon: path.join(ASSETS, "icon.png") });
-      n.on("click", () => show(d.id));
-      n.show();
+      if (!d.batch) notify("Download failed", `${d.title}\n${d.error}`, () => show(d.id));
     });
     manager.on("batch-finished", (b) => {
-      if (!settings.get().notify || !Notification.isSupported()) return;
       const body = [`${b.saved} saved`, b.failed ? `${b.failed} failed` : ""].filter(Boolean).join(", ");
-      const n = new Notification({ title: `Batch of ${b.count} finished`, body, icon: path.join(ASSETS, "icon.png") });
-      n.on("click", () => show(manager.batchJobs(b.id)[0]?.id));
-      n.show();
+      notify(`Batch of ${b.count} finished`, body, () => show(manager.batchJobs(b.id)[0]?.id));
     });
     settings.on("change", (next) => {
       applyLogin();
@@ -363,7 +363,7 @@ if (!app.requestSingleInstanceLock()) {
       await startServer({ manager, cache, settings, tools, prompts, token: extension.token, extensionVersion: extension.version, actions: { show, reveal, extensionSeen, playlist: showPlaylist, grab: showGrab } });
     } catch (e) {
       dialog.showErrorBox("Downy could not start its helper",
-        `Port ${PORT} is in use. If the old Python helper is running, close it (end pythonw.exe in Task Manager) and start Downy again.\n\n${e.message}`);
+        `The Chrome extension and the downy command can't reach Downy. If another program uses port ${PORT}, close it and start Downy again.\n\n${e.message}`);
     }
     manager.schedule();
     updater.start();
@@ -378,19 +378,24 @@ if (!app.requestSingleInstanceLock()) {
 
   // With "Keep running in the tray" on, closing only hides the window, so this runs
   // when that setting is off. Quit through before-quit so downloads are saved as paused.
+  // A second quit does not wait for the save, so windows that close during it must not cause one.
   app.on("window-all-closed", () => {
-    if (!settings?.get().closeToTray) app.quit();
+    if (!quitting && !settings?.get().closeToTray) app.quit();
   });
 
-  app.on("before-quit", async (e) => {
-    if (quitting) return;
+  async function saveForExit() {
     quitting = true;
-    e.preventDefault();
     scheduler?.close();
-    closeCountdown();
+    countdownWin?.close();
     // A restart for an update picks the running downloads up again once the new version starts.
     await manager?.shutdown({ resume: restartForUpdate });
     tray?.destroy();
+  }
+
+  app.on("before-quit", async (e) => {
+    if (quitting) return;
+    e.preventDefault();
+    await saveForExit();
     updater?.install(restartForUpdate); // a downloaded update also installs when Downy quits from the tray
     app.exit(0);
   });
@@ -434,8 +439,8 @@ if (!app.requestSingleInstanceLock()) {
     tools.resetCache();
     return tools.status();
   });
-  handle("extension:open-chrome", async () => {
-    await clipboard.writeText("chrome://extensions");
+  handle("extension:open-chrome", () => {
+    clipboard.writeText("chrome://extensions");
     return openChrome();
   });
   handle("extension:copy-path", () => clipboard.writeText(extension.dir));
@@ -579,15 +584,14 @@ if (!app.requestSingleInstanceLock()) {
   handle("batch:retry", (id) => manager.retryBatch(String(id)));
   handle("batch:cancel", (id) => manager.cancelBatch(String(id)));
   handle("batch:dismiss", (id) => manager.dismissBatch(String(id)));
-  handle("clear", (scope) => manager.clearFinished(scope));
-  handle("open-file", (id) => {
+  handle("open-file", async (id) => {
     const j = manager.get(id);
     if (!j?.filepath || !fs.existsSync(j.filepath)) throw new Error("The file was moved or deleted.");
-    return shell.openPath(j.filepath);
+    const error = await shell.openPath(j.filepath); // the reason as text, or "" when it opened
+    if (error) throw new Error(`Windows could not open the file. ${error}`);
   });
   handle("reveal", (id) => reveal(id));
   handle("open-folder", (folder) => openFolder(folder));
-  handle("folder-counts", () => manager.folderCounts());
   handle("window", (action) => {
     if (!win) return;
     if (action === "minimize") win.minimize();

@@ -25,6 +25,7 @@ test("parseClip returns whole seconds, and null for the whole video or no range"
 
 test("parseClip explains a range that cannot be used", () => {
   assert.throws(() => parseClip({ start: -1, end: 30 }, 600), /start can't be before/);
+  assert.throws(() => parseClip({ start: -0.4, end: 30 }, 600), /start can't be before/);
   assert.throws(() => parseClip({ start: 30, end: 30 }, 600), /end must come after/);
   assert.throws(() => parseClip({ start: 90, end: 30 }, 600), /end must come after/);
   assert.throws(() => parseClip({ start: 30, end: 601 }, 600), /past the end of the video, 10:00/);
@@ -139,6 +140,21 @@ test("plan leaves a stream whole when its index points at another index", () => 
   assert.equal(plan(hier, { start: 0, end: 5 }), null);
 });
 
+test("plan leaves a stream whole when its index has an unknown version or numbers too big to count with", () => {
+  const { file } = fragmentedMp4({ frags: evenFrags(), version: 1 });
+  const at = file.indexOf("sidx") + 4;
+  const clip = { start: 0, end: 5 };
+  assert.ok(plan(file, clip));
+  const v2 = Buffer.from(file);
+  v2.writeUInt8(2, at);
+  assert.equal(plan(v2, clip), null);
+  for (const field of [12, 20]) { // the start time and the gap before the first fragment
+    const huge = Buffer.from(file);
+    huge.writeBigUInt64BE(2n ** 60n, at + field);
+    assert.equal(plan(huge, clip), null);
+  }
+});
+
 test("split makes an init stream and a clip stream that keep the format id", () => {
   const st = { role: "video", formatId: "399", ext: "mp4", url: "https://x/v", headers: { A: "b" }, size: 123456, path: "/old/path", segments: [{ start: 0, end: 1, pos: 1 }], partial: true, index: 0 };
   const p = { init: { offset: 0, size: 700 }, data: { offset: 5000, size: 9000 }, t0: 59.1 };
@@ -158,6 +174,12 @@ test("planStream reads one small piece of the stream and plans the clip", async 
   assert.equal(log.length, 1);
   assert.match(log[0].range, /^bytes=0-65535$/);
   assert.notEqual(log[0].headers["accept-encoding"], "gzip");
+});
+
+test("planStream replaces a Range and an Accept-Encoding header in any spelling", async (t) => {
+  const { base, log } = await fileServer(t, { "/v.mp4": { body: fragmentedMp4({ frags: evenFrags() }).file } });
+  await planStream({ url: `${base}/v.mp4`, headers: { "accept-encoding": "gzip", range: "bytes=5-6" } }, { start: 0, end: 5 }, {});
+  assert.deepEqual([log[0].range, log[0].headers["accept-encoding"]], ["bytes=0-65535", "identity"]);
 });
 
 test("planStream reads more when the index is past the first read", async (t) => {

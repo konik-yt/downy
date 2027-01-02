@@ -11,8 +11,10 @@ const dupeDateFmt = new Intl.DateTimeFormat([], { day: "numeric", month: "short"
 function savedWhen(ts, now = Date.now()) {
   if (!ts) return "";
   const day = new Date(ts).toDateString();
+  const yesterday = new Date(now);
+  yesterday.setDate(yesterday.getDate() - 1); // a day is not always 24 hours
   if (day === new Date(now).toDateString()) return `today at ${dupeTimeFmt.format(ts)}`;
-  if (day === new Date(now - 86400000).toDateString()) return "yesterday";
+  if (day === yesterday.toDateString()) return "yesterday";
   return `on ${dupeDateFmt.format(ts)}`;
 }
 

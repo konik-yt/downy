@@ -18,7 +18,7 @@ function size(n) {
 
 const STATUS = {
   queued: "Waiting", paused: "Paused", merging: "Joining video and audio", converting: "Converting to MP3",
-  scheduled: "Scheduled", done: "Saved", cancelled: "Cancelled", error: "Failed",
+  scheduled: "Scheduled", done: "Saved", cancelled: "Cancelled",
 };
 
 async function refresh() {
@@ -30,15 +30,16 @@ async function refresh() {
     return setTimeout(refresh, 2000);
   }
   status.className = "ok"; status.textContent = "Running";
-  const items = res.data.downloads.slice(0, 6);
+  const items = res.data.downloads;
   if (!items.length) {
     list.replaceChildren(el("li", "note", "No downloads yet. Start one in Downy or use the extension's link grabber on any web page."));
   } else {
     list.replaceChildren(...items.map((d) => {
       const li = el("li");
       const pct = Math.round(d.progress * 100);
+      const got = size(d.downloaded) || "0 B";
       const meta = d.status === "downloading"
-        ? `${pct}%  ${size(d.downloaded)} of ${size(d.expected)}  ${size(d.speed)}/s`
+        ? (d.expected ? `${pct}%  ${got} of ${size(d.expected)}` : got) + (d.speed ? `  ${size(d.speed)}/s` : "")
         : `${STATUS[d.status] || d.status}  ${d.label}`;
       li.append(el("div", "t", d.title), el("div", "m", d.status === "error" ? d.error : meta));
       if (["queued", "downloading", "merging", "converting"].includes(d.status)) {
@@ -54,13 +55,15 @@ async function refresh() {
 
 $("manager").onclick = () => send({ type: "manager" });
 
-// A YouTube playlist, a channel's videos, shorts or live tab, or a video in a playlist. Downy checks the link again.
-const CHANNEL = /^\/(@[^/]+|(channel|c|user)\/[^/]+)(\/(videos|shorts|streams))?\/?$/;
+// A YouTube playlist, a channel's videos, shorts or live tab, or a video in a playlist. Downy checks the
+// link again with playlistUrl() in app/src/main/formats.js, which must accept the same links.
+const CHANNEL = /^\/(@[\w.%-]+|(channel|c|user)\/[\w.%-]+)(\/(videos|shorts|streams))?\/?$/;
 function listable(url) {
   try {
     const u = new URL(url);
-    if (!/(^|\.)youtube\.com$/.test(u.hostname)) return false;
-    return u.searchParams.has("list") || CHANNEL.test(u.pathname);
+    if (!/(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com)$/.test(u.hostname)) return false;
+    if (/^[\w-]+$/.test(u.searchParams.get("list") || "")) return true;
+    return /(^|\.)youtube\.com$/.test(u.hostname) && CHANNEL.test(u.pathname);
   } catch {
     return false;
   }

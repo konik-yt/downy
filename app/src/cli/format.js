@@ -6,17 +6,16 @@ function formatBytes(bytes) {
   const n = Number(bytes);
   if (!Number.isFinite(n) || n <= 0) return "0 B";
 
-  let value = n;
   let idx = 0;
-  while (value >= 1024 && idx < BYTE_UNITS.length - 1) {
-    value /= 1024;
+  let shown = Math.round(n);
+  // Compare the rounded number, so 1023.95 KB becomes 1 MB and not 1024 KB.
+  while (shown >= 1024 && idx < BYTE_UNITS.length - 1) {
     idx += 1;
+    const value = n / 1024 ** idx;
+    const decimals = idx >= 3 ? (value < 10 ? 2 : 1) : (value < 100 ? 1 : 0);
+    shown = Number(value.toFixed(decimals));
   }
-
-  if (idx === 0) return `${Math.round(value)} B`;
-  const decimals = idx >= 3 ? (value < 10 ? 2 : 1) : (value < 100 ? 1 : 0);
-  const text = value.toFixed(decimals).replace(/\.?0+$/, "");
-  return `${text} ${BYTE_UNITS[idx]}`;
+  return `${shown} ${BYTE_UNITS[idx]}`;
 }
 
 function formatSpeed(bps) {
@@ -43,13 +42,13 @@ function formatEta(seconds) {
 }
 
 function formatProgress(d) {
-  const done = Number(d && d.bytesDone) || 0;
-  const total = Number(d && d.bytesTotal) || 0;
+  const done = Number(d.bytesDone) || 0;
+  const total = Number(d.bytesTotal) || 0;
   if (total > 0) {
     const pct = Math.round(Math.max(0, Math.min(100, (done / total) * 100)));
     return `${formatBytes(done)} / ${formatBytes(total)} (${pct}%)`;
   }
-  if (d && d.state === "done" && done > 0) {
+  if (d.state === "done" && done > 0) {
     return formatBytes(done);
   }
   return `${formatBytes(done)} / ?`;
@@ -62,7 +61,7 @@ function formatDownloadDetail(d) {
     `Progress: ${formatProgress(d)}`,
     `Speed: ${formatSpeed(d.speed)}`,
     `ETA: ${formatEta(d.eta)}`,
-    `Path: ${d.path || d.targetPath || d.filename || "-"}`,
+    `Path: ${d.path || d.filename || "-"}`,
     `URL: ${d.url || "-"}`,
   ];
   if (d.limit > 0) lines.push(`Limit: ${formatSpeed(d.limit)}`);
@@ -87,7 +86,7 @@ function formatDownloadTable(list) {
     formatProgress(d),
     formatSpeed(d.speed),
     formatEta(d.eta),
-    String(d.path || d.filename || d.targetPath || "-"),
+    String(d.path || d.filename || "-"),
   ]);
 
   const widths = header.map((col, idx) =>
@@ -512,9 +511,6 @@ function helpText(command = null) {
 }
 
 module.exports = {
-  formatBytes,
-  formatSpeed,
-  formatEta,
   formatDownloadDetail,
   formatDownloadTable,
   formatError,

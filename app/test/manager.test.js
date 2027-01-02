@@ -3,8 +3,9 @@ const assert = require("node:assert/strict");
 const fs = require("fs");
 const path = require("path");
 const { once } = require("events");
-const { fileServer, randomBytes } = require("./helpers");
-const { manager, savedRows, rowsFor, filesFor, at, statuses, askedFor, settle, savedNames, until } = require("./manager-helpers");
+const tools = require("../src/main/tools");
+const { fileServer, randomBytes, tempDir } = require("./helpers");
+const { manager, savedRows, rowsFor, row, filesFor, at, statuses, askedFor, settle, savedNames, until } = require("./manager-helpers");
 
 test("a file download lands in the Downloads folder and keeps cookies out of the saved list", async (t) => {
   const body = randomBytes(3 * 1024 * 1024 + 7);
@@ -50,6 +51,103 @@ test("a second download with the same name gets a numbered file", async (t) => {
     paths.push((await finished)[0].filepath);
   }
   assert.deepEqual(paths.map((p) => path.basename(p)), ["a.txt", "a (2).txt"]);
+});
+
+// Holds every caller until n of them are waiting.
+function meet(n) {
+  let arrive;
+  const all = new Promise((resolve) => (arrive = resolve));
+  return () => (--n > 0 || arrive(), all);
+}
+
+test("two files with one name that finish together both stay on disk", async (t) => {
+  const { base } = await fileServer(t, { "/1/a.txt": { body: Buffer.from("one") }, "/2/a.txt": { body: Buffer.from("two") } });
+  const { m } = manager(t);
+  const { rename } = fs.promises;
+  const together = meet(2);
+  t.mock.method(fs.promises, "rename", async (...args) => {
+    await together();
+    return rename(...args);
+  });
+  const names = savedNames(m, 2);
+  const jobs = [await m.addFile({ url: `${base}/1/a.txt` }), await m.addFile({ url: `${base}/2/a.txt` })];
+  assert.deepEqual((await names).sort(), ["a (2).txt", "a.txt"]);
+  assert.deepEqual(jobs.map((j) => fs.readFileSync(m.get(j.id).filepath, "utf8")), ["one", "two"]);
+});
+
+// A video that saves "Clip (720p).mp4" into the folder where imports go, with a stand-in for ffmpeg.
+async function videoSetup(t, ffmpeg) {
+  const { base } = await fileServer(t, { "/v": { body: randomBytes(1000) } });
+  t.mock.method(tools, "find", () => "ffmpeg");
+  const { m, values } = manager(t);
+  m.ffmpeg = ffmpeg;
+  const dir = path.join(values.downloadDir, "Downloads");
+  const chrome = tempDir(t);
+  return {
+    m,
+    dir,
+    video: (id) => m.commit({
+      id, kind: "video", mode: "segmented", title: "Clip", url: base, folder: "720p", height: 720, status: "queued", created: 1, downloaded: 0, expected: 1000,
+      streams: [{ role: "video", ext: "mp4", url: `${base}/v`, headers: {}, size: 1000, path: "", segments: null }],
+    }, { dir }),
+    importClip: (text) => {
+      const src = path.join(chrome, "in.mp4");
+      fs.writeFileSync(src, text);
+      return m.importFile({ filepath: src, filename: "Clip (720p).mp4" });
+    },
+  };
+}
+
+test("two videos with one name that are joined at the same time each get a file of their own", async (t) => {
+  const together = meet(2);
+  const { m, dir, video } = await videoSetup(t, async (args, j) => {
+    await together();
+    fs.writeFileSync(args.at(-1), j.id);
+  });
+  const names = savedNames(m, 2);
+  video("v1");
+  video("v2");
+  assert.deepEqual((await names).sort(), ["Clip (720p) (2).mp4", "Clip (720p).mp4"]);
+  assert.deepEqual(["v1", "v2"].map((id) => fs.readFileSync(m.get(id).filepath, "utf8")), ["v1", "v2"]);
+  assert.equal(fs.readdirSync(dir).length, 2);
+});
+
+test("cancelling a video that is being joined leaves an import with the same name alone and frees the name", async (t) => {
+  let joining;
+  const started = new Promise((resolve) => (joining = resolve));
+  const { m, video, importClip } = await videoSetup(t, (args, j, rt) => new Promise((resolve, reject) => {
+    rt.ctrl.signal.addEventListener("abort", () => reject(new Error("stopped")), { once: true });
+    joining();
+  }));
+  video("v1");
+  await started;
+  const first = await importClip("first");
+  assert.equal(first.filename, "Clip (720p) (2).mp4");
+
+  const { done } = m.runtime.get("v1");
+  m.cancel("v1");
+  await done;
+  assert.equal(m.get("v1").status, "cancelled");
+  assert.equal(fs.readFileSync(first.filepath, "utf8"), "first");
+  assert.equal((await importClip("second")).filename, "Clip (720p).mp4");
+});
+
+test("a video that could not be joined frees its names, so a retry saves it under the plain one", async (t) => {
+  let broken = true;
+  const { m, dir, video } = await videoSetup(t, async (args) => {
+    fs.writeFileSync(args.at(-1), "joined");
+    if (broken) throw new Error("bad codec");
+  });
+  const failed = once(m, "failed");
+  video("v1");
+  await failed;
+  await m.runtime.get("v1")?.done;
+  assert.deepEqual(fs.readdirSync(dir), []);
+
+  broken = false;
+  const names = savedNames(m, 1);
+  m.resume("v1");
+  assert.deepEqual(await names, ["Clip (720p).mp4"]);
 });
 
 test("draftFile refuses other schemes and links that open a web page", async (t) => {
@@ -140,16 +238,23 @@ test("cleanup only deletes files inside a parts folder", (t) => {
 });
 
 test("pause, cancel and clear work on downloads that are not running", (t) => {
-  const row = (id, status, created) => ({ id, status, kind: "file", created, streams: [] });
-  const { m } = manager(t, { saved: [row("p", "paused", 1), row("d", "done", 2), row("e", "error", 3), row("c", "cancelled", 4)] });
+  const { m } = manager(t, { saved: Object.entries({ p: "paused", d: "done", e: "error", c: "cancelled", q: "queued" }).map(([id, status]) => row(id, { status })) });
+  for (const id of ["p", "d", "e", "c", "q"]) m.pause(id);
+  assert.deepEqual(statuses(m), { p: "paused", d: "done", e: "error", c: "cancelled", q: "paused" });
   m.cancel("p");
   assert.equal(m.get("p").status, "cancelled");
   m.cancel("d"); // finished downloads stay as they are
   assert.equal(m.get("d").status, "done");
   m.clearFinished("done");
-  assert.deepEqual(m.list().map((d) => d.id).sort(), ["c", "e", "p"]);
+  assert.deepEqual(m.list().map((d) => d.id).sort(), ["c", "e", "p", "q"]);
   m.clearFinished("failed");
-  assert.deepEqual(m.list(), []);
+  assert.deepEqual(m.list().map((d) => d.id), ["q"]);
+});
+
+test("clear without a status takes everything that ended off the list", (t) => {
+  const { m } = manager(t, { saved: ["done", "error", "cancelled", "paused", "queued"].map((status) => row(status, { status })) });
+  assert.equal(m.clearFinished(null), 3);
+  assert.deepEqual(statuses(m), { paused: "paused", queued: "queued" });
 });
 
 // ----------------------------------------------------------------- queue order
@@ -203,13 +308,14 @@ test("move ignores files that are not waiting", (t) => {
 
 test("a resumed file joins the end of the line, and so does a new one", async (t) => {
   const ids = ["q1", "q2", "q3"];
-  const srv = await fileServer(t, { ...filesFor(ids), "/new.bin": { body: randomBytes(2048) } });
+  const srv = await fileServer(t, { ...filesFor(ids, { hold: true }), "/new.bin": { body: randomBytes(2048) } });
   const rows = rowsFor(srv.base, ids);
   rows[0].status = "paused";
   const { m } = manager(t, { saved: rows, settings: { maxActive: 1 } });
   const saved = savedNames(m, 4);
   m.resume("q1");
   await m.addFile({ url: `${srv.base}/new.bin` });
+  for (const id of ids) srv.release(at(id)); // they waited, so the new file joined a line that was still there
   assert.deepEqual(await saved, ["q2.bin", "q3.bin", "q1.bin", "new.bin"]);
 });
 
@@ -378,4 +484,10 @@ test("commitBatch adds drafts as one batch in the given order and starts only it
   m.save();
   assert.doesNotMatch(fs.readFileSync(path.join(dataDir, "downloads.json"), "utf8"), /sid=1/);
   assert.throws(() => m.commitBatch([]), /nothing to download/);
+});
+
+test("adding an empty list of links says there is nothing to download", async (t) => {
+  const { m } = manager(t);
+  await assert.rejects(m.addLinks([]), /nothing to download/);
+  await assert.rejects(m.addPasted([]), /nothing to download/);
 });

@@ -6,7 +6,8 @@ const { testVar } = require("./dev");
 const SLEEP_CMD =
   "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Application]::SetSuspendState('Suspend', $false, $false)";
 
-function realPower({ quit } = {}) {
+// save stores the downloads before Windows goes down, and quit gets the error when Windows refuses to.
+function realPower({ save, quit } = {}) {
   let blockerId = null;
 
   function recordFake(action) {
@@ -29,11 +30,10 @@ function realPower({ quit } = {}) {
       );
     },
 
-    shutdown() {
+    async shutdown() {
       if (recordFake("shutdown")) return;
-      execFile("shutdown", ["/s", "/t", "0"], { windowsHide: true }, () => {
-        if (typeof quit === "function") quit();
-      });
+      await save();
+      execFile("shutdown", ["/s", "/t", "0"], { windowsHide: true }, (err) => quit(err));
     },
 
     keepAwake(on) {

@@ -7,7 +7,7 @@ const crypto = require("crypto");
 const { spawn, execFile } = require("child_process");
 const { EventEmitter } = require("events");
 const tools = require("./tools");
-const { buildOptions, isYoutubeUrl, quality, pickOption, TTL: INFO_TTL } = require("./formats");
+const { buildOptions, isYoutubeUrl, singleVideoId, quality, pickOption, TTL: INFO_TTL, CHILD_ENV } = require("./formats");
 const { downloadStream, streamDone, streamBytes, probe, AbortError } = require("./segmented");
 const { Limiter, tightest } = require("./limiter");
 const { LIMITS } = require("./settings");
@@ -23,14 +23,9 @@ const FINISHED = new Set(["done", "error", "cancelled"]);
 // Files that can join a batch: waiting, paused and failed ones.
 const BATCHABLE = new Set(["queued", "paused", "error"]);
 const EMPTY_SEGMENTS = Object.freeze([]);
-const YOUTUBE_HOSTS = /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com)$/i;
-const YOUTU_BE_HOST = /(^|\.)youtu\.be$/i;
-const ID_RE = /^[\w-]+$/;
 // The queue runs by order: lowest first. Files from older versions use their created time.
 const byOrder = (a, b) => a.order - b.order || a.created - b.created;
 const PROGRESS_RE = /^DOWNY\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|(.*)$/;
-
-const CHILD_ENV = { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" };
 
 // Writes the Mark of the Web that browsers put on downloads, so Windows treats the
 // file as coming from the internet: SmartScreen checks programs, and Office opens
@@ -106,14 +101,8 @@ function linkKey(url) {
   } catch {
     return "";
   }
-  if ((u.protocol === "https:" || u.protocol === "http:") && YOUTUBE_HOSTS.test(u.hostname)) {
-    let id = "";
-    const parts = u.pathname.split("/").filter(Boolean);
-    if (YOUTU_BE_HOST.test(u.hostname)) id = parts[0] || "";
-    else if (parts[0] === "watch") id = u.searchParams.get("v") || "";
-    else if (parts[0] === "shorts" || parts[0] === "live") id = parts[1] || "";
-    if (ID_RE.test(id)) return `youtube:${id}`;
-  }
+  const videoId = singleVideoId(u.href);
+  if (videoId) return `youtube:${videoId}`;
   u.hash = "";
   const href = u.href;
   return href.endsWith("/") ? href.slice(0, -1) : href;
@@ -141,9 +130,10 @@ function delIndex(map, key, job) {
   if (!set.size) map.delete(key);
 }
 
+const pathKey = (p) => (process.platform === "win32" ? p.toLowerCase() : p);
+
 function uniquePath(file, reserved) {
-  const key = (p) => (process.platform === "win32" ? p.toLowerCase() : p);
-  const taken = (p) => (reserved && reserved.has(key(p))) || fs.existsSync(p);
+  const taken = (p) => reserved.has(pathKey(p)) || fs.existsSync(p);
   if (!taken(file)) return file;
   const { dir, name, ext } = path.parse(file);
   for (let i = 2; ; i++) {
@@ -251,6 +241,13 @@ function killTree(proc) {
   else proc.kill("SIGKILL");
 }
 
+// The link that newly read info has for a stream's format.
+function freshLink(info, st) {
+  const f = (info.formats || []).find((x) => String(x.format_id) === st.formatId);
+  if (!f) throw new Error("YouTube no longer offers this format. Remove the download and start it again.");
+  return { url: f.url, headers: f.http_headers || {} };
+}
+
 // The fields a job takes from a video's info and the format chosen for it.
 function videoFields(url, entry, option, clip) {
   const info = entry.info;
@@ -283,11 +280,10 @@ class Manager extends EventEmitter {
     this._byFile = new Map();
     this._byVideo = new Map();
     this._jobMeta = new Map();
-    this._dirReady = false;
     // id -> the browser's Cookie header for a file download. Never saved, so after a
     // restart the download goes on without it.
     this.cookies = new Map();
-    // Target file paths currently being claimed by concurrent imports or finishes.
+    // Keys of the file paths that imports and finishing downloads have picked and may not have written yet.
     this.reservedPaths = new Set();
     // Caps all downloads together. A download with a limit of its own also has a Limiter of its own, in its runtime.
     this.limit = new Limiter(this.globalRate());
@@ -419,22 +415,11 @@ class Manager extends EventEmitter {
     const data = `[${parts.join(",")}]`;
     const tmp = this.file + ".tmp";
     try {
-      if (!this._dirReady) {
-        fs.mkdirSync(this.dataDir, { recursive: true });
-        this._dirReady = true;
-      }
+      fs.mkdirSync(this.dataDir, { recursive: true });
       fs.writeFileSync(tmp, data);
       fs.renameSync(tmp, this.file);
     } catch (e) {
-      this._dirReady = false;
-      try {
-        fs.mkdirSync(this.dataDir, { recursive: true });
-        this._dirReady = true;
-        fs.writeFileSync(tmp, data);
-        fs.renameSync(tmp, this.file);
-      } catch (e2) {
-        console.error("Could not save downloads", e2);
-      }
+      console.error("Could not save downloads", e);
     }
   }
 
@@ -515,16 +500,7 @@ class Manager extends EventEmitter {
   _publicCached(j) {
     if (!this.runtime.has(j.id)) {
       const cached = this._pubCache.get(j.id);
-      if (
-        cached
-        && cached.status === j.status
-        && cached.downloaded === j.downloaded
-        && cached.order === j.order
-        && cached.limit === (j.limit || 0)
-        && cached.batch === (j.batch || null)
-        && cached.scheduled === !!j.onSchedule
-        && cached.filepath === j.filepath
-      ) return cached;
+      if (cached) return cached;
       const pub = this.public(j);
       this._pubCache.set(j.id, pub);
       return pub;
@@ -533,14 +509,7 @@ class Manager extends EventEmitter {
   }
 
   list() {
-    if (this._orderDirty) {
-      this._sortedJobs = [...this.jobs.values()].sort((a, b) => b.created - a.created);
-      this._orderDirty = false;
-    }
-    const jobs = this._sortedJobs;
-    const out = new Array(jobs.length);
-    for (let i = 0; i < jobs.length; i++) out[i] = this._publicCached(jobs[i]);
-    return out;
+    return this.listRecent(this.jobs.size);
   }
 
   listRecent(limit) {
@@ -575,15 +544,6 @@ class Manager extends EventEmitter {
       if (j.infoFile && j.status !== "done" && j.status !== "cancelled") keep.add(path.resolve(j.infoFile));
     }
     return keep;
-  }
-
-  folderCounts() {
-    const counts = {};
-    for (const j of this.jobs.values()) {
-      const dir = j.dir || j.folder;
-      if (j.status === "done") counts[dir] = (counts[dir] || 0) + 1;
-    }
-    return counts;
   }
 
   // Downloads that already have, or are getting, the same thing: the same link or YouTube video, or for a
@@ -870,6 +830,22 @@ class Manager extends EventEmitter {
     return job;
   }
 
+  // Runs save with a claim(file) that returns a free path for the file. Until save ends, no other import or
+  // finishing download gets that path, even while nothing is on disk there.
+  async claimPaths(save) {
+    const claimed = [];
+    try {
+      return await save((file) => {
+        const free = uniquePath(file, this.reservedPaths);
+        claimed.push(pathKey(free));
+        this.reservedPaths.add(pathKey(free));
+        return free;
+      });
+    } finally {
+      for (const key of claimed) this.reservedPaths.delete(key);
+    }
+  }
+
   // Imports a download that only the browser could fetch (such as blob:, data:, POST or bot-gated files)
   // once Chrome finishes saving it, moving it into Downy's Downloads folder.
   async importFile({ filepath, url = "", filename = "", mime = "", incognito = false }) {
@@ -890,13 +866,13 @@ class Manager extends EventEmitter {
     // Resolve symlinks, parent junctions, and 8.3 short names (e.g. PROGRA~1) to their canonical path.
     let realSrc;
     try {
-      realSrc = await (fs.promises.realpath.native ? fs.promises.realpath.native(src) : fs.promises.realpath(src));
+      realSrc = await fs.promises.realpath(src);
     } catch {
       throw new Error("The downloaded file is no longer on disk");
     }
     const realPath = async (p) => {
       try {
-        return await (fs.promises.realpath.native ? fs.promises.realpath.native(p) : fs.promises.realpath(p));
+        return await fs.promises.realpath(p);
       } catch {
         return path.resolve(p);
       }
@@ -925,33 +901,23 @@ class Manager extends EventEmitter {
     };
     if (incognito) job.incognito = true;
     const destDir = this.targetDir(job);
-    let realDestDir = destDir;
-    try {
-      realDestDir = await (fs.promises.realpath.native ? fs.promises.realpath.native(destDir) : fs.promises.realpath(destDir));
-    } catch {}
-    const sameDir = norm(path.dirname(realSrc)) === norm(realDestDir);
-    const keyOf = (p) => (process.platform === "win32" ? p.toLowerCase() : p);
+    const sameDir = norm(path.dirname(realSrc)) === norm(await realPath(destDir));
     let dest;
     if (sameDir && path.basename(src).toLowerCase() === name.toLowerCase()) {
       dest = src;
     } else {
-      // Reserve and claim atomically so concurrent imports with the same name never overwrite each other.
-      const base = path.join(destDir, name);
-      let reservedKey = "";
-      try {
+      dest = await this.claimPaths(async (claim) => {
+        let to;
         for (;;) {
-          if (reservedKey) this.reservedPaths.delete(reservedKey);
-          dest = uniquePath(base, this.reservedPaths);
-          reservedKey = keyOf(dest);
-          this.reservedPaths.add(reservedKey);
+          to = claim(path.join(destDir, name));
           try {
-            await fs.promises.link(src, dest);
+            await fs.promises.link(src, to);
             break;
           } catch (e) {
             if (e.code === "EEXIST") continue;
             if (e.code === "EXDEV" || e.code === "ENOSYS" || e.code === "EPERM" || e.code === "EACCES") {
               try {
-                await fs.promises.copyFile(src, dest, fs.constants.COPYFILE_EXCL);
+                await fs.promises.copyFile(src, to, fs.constants.COPYFILE_EXCL);
                 break;
               } catch (ce) {
                 if (ce.code === "EEXIST") continue;
@@ -964,12 +930,11 @@ class Manager extends EventEmitter {
         try {
           await unlinkWithRetry(src);
         } catch (e) {
-          removeQuietly(dest);
+          removeQuietly(to);
           throw e;
         }
-      } finally {
-        if (reservedKey) this.reservedPaths.delete(reservedKey);
-      }
+        return to;
+      });
     }
     job.filepath = dest;
     job.filename = path.basename(dest);
@@ -999,11 +964,7 @@ class Manager extends EventEmitter {
     const checked = await eachLimited(links, 6, (l) => this.draftFile({ url: l.url, referrer, userAgent, cookies: cookieFor(l.url) }));
     const drafts = checked.filter((r) => r.ok).map((r) => r.value);
     const failed = checked.flatMap((r, i) => (r.ok ? [] : [{ name: links[i].name || links[i].url, error: r.error }]));
-    if (!drafts.length) {
-      throw new Error(failed.length === 1 ? failed[0].error : `None of the ${failed.length} links could be downloaded. The first one says: ${failed[0]?.error}`);
-    }
-    const { batch } = this.commitBatch(drafts, { schedule }, "all");
-    return { batch, added: drafts.length, failed };
+    return this._commitChecked(drafts, failed, schedule);
   }
 
   // Links picked in the paste picker: [{ url, name, kind, videoId, thumbnail }]. A YouTube video is drafted
@@ -1027,8 +988,13 @@ class Manager extends EventEmitter {
       if (r.ok) drafts.push(r.value);
       else failed.push({ name: l.name || l.url, error: r.error });
     }
-    if (!drafts.length) {
-      throw new Error(failed.length === 1 ? failed[0].error : `None of the ${failed.length} links could be downloaded. The first one says: ${failed[0]?.error}`);
+    return this._commitChecked(drafts, failed, schedule);
+  }
+
+  // Adds the links that passed the check as one batch, or says why none did.
+  _commitChecked(drafts, failed, schedule) {
+    if (!drafts.length && failed.length) {
+      throw new Error(failed.length === 1 ? failed[0].error : `None of the ${failed.length} links could be downloaded. The first one says: ${failed[0].error}`);
     }
     const { batch } = this.commitBatch(drafts, { schedule }, "all");
     return { batch, added: drafts.length, failed };
@@ -1071,9 +1037,9 @@ class Manager extends EventEmitter {
     this.schedule();
   }
 
-  pauseAll() {
+  _pauseJobs(jobs) {
     let any = false;
-    for (const j of this.jobs.values()) {
+    for (const j of jobs) {
       if (j.status === "queued" || j.status === "downloading") {
         this._pauseJob(j);
         any = true;
@@ -1085,20 +1051,23 @@ class Manager extends EventEmitter {
     }
   }
 
-  // Paused files join the line in the order they had.
-  resumeAll() {
-    const paused = [];
-    let order = 0;
-    for (const j of this.jobs.values()) {
-      if (j.order > order) order = j.order;
-      if (j.status === "paused") paused.push(j);
-    }
-    if (!paused.length) return;
-    paused.sort(byOrder);
-    for (const j of paused) this._resumeJob(j, ++order);
+  // Puts the jobs at the end of the line in the order given.
+  _resumeJobs(jobs) {
+    if (!jobs.length) return;
+    let order = this.lastOrder();
+    for (const j of jobs) this._resumeJob(j, ++order);
     this.save();
     this.changed();
     this.schedule();
+  }
+
+  pauseAll() {
+    this._pauseJobs(this.jobs.values());
+  }
+
+  // Paused files join the line in the order they had.
+  resumeAll() {
+    this._resumeJobs([...this.jobs.values()].filter((j) => j.status === "paused").sort(byOrder));
   }
 
   // ------------------------------------------------------------ speed limit
@@ -1273,38 +1242,16 @@ class Manager extends EventEmitter {
   }
 
   pauseBatch(id) {
-    let any = false;
-    for (const j of this.batchJobs(id)) {
-      if (j.status === "queued" || j.status === "downloading") {
-        this._pauseJob(j);
-        any = true;
-      }
-    }
-    if (any) {
-      this.save();
-      this.changed();
-    }
+    this._pauseJobs(this.batchJobs(id));
   }
 
   // Paused files go back in line in batch order.
   resumeBatch(id) {
-    const jobs = this.batchJobs(id).filter((j) => j.status === "paused");
-    if (!jobs.length) return;
-    let order = this.lastOrder();
-    for (const j of jobs) this._resumeJob(j, ++order);
-    this.save();
-    this.changed();
-    this.schedule();
+    this._resumeJobs(this.batchJobs(id).filter((j) => j.status === "paused"));
   }
 
   retryBatch(id) {
-    const jobs = this.batchJobs(id).filter((j) => j.status === "error");
-    if (!jobs.length) return;
-    let order = this.lastOrder();
-    for (const j of jobs) this._resumeJob(j, ++order);
-    this.save();
-    this.changed();
-    this.schedule();
+    this._resumeJobs(this.batchJobs(id).filter((j) => j.status === "error"));
   }
 
   _cancelJob(j) {
@@ -1387,19 +1334,12 @@ class Manager extends EventEmitter {
   }
 
   // scope "done" clears finished downloads, "failed" clears failed and cancelled ones, anything else clears both.
+  // Returns how many it cleared.
   clearFinished(scope) {
     const match = scope === "done" ? (s) => s === "done" : scope === "failed" ? (s) => s === "error" || s === "cancelled" : (s) => FINISHED.has(s);
-    let removed = false;
-    for (const [id, j] of this.jobs) {
-      if (!match(j.status)) continue;
-      this.jobs.delete(id);
-      this._unindexJob(j);
-      this.cleanup(j);
-      removed = true;
-    }
-    if (removed) this._orderDirty = true;
-    this.save();
-    this.changed();
+    const ids = [...this.jobs.values()].filter((j) => match(j.status)).map((j) => j.id);
+    this.remove(ids);
+    return ids.length;
   }
 
   // With resume, downloads that were running come back queued instead of paused.
@@ -1434,12 +1374,6 @@ class Manager extends EventEmitter {
   }
 
   // --------------------------------------------------------------- schedule
-
-  activeCount() {
-    let n = 0;
-    for (const j of this.jobs.values()) if (ACTIVE.has(j.status)) n++;
-    return n;
-  }
 
   // A one-at-a-time batch takes one slot at most. When the line reaches one of its files,
   // the batch starts its own next file, the waiting one with the lowest place in the batch.
@@ -1616,16 +1550,11 @@ class Manager extends EventEmitter {
   }
 
   targetName(j) {
-    if (j.customName) {
-      const ext = this.extFor(j);
-      if (j.kind === "file") {
-        const name = safeFileName(j.customName);
-        return ext && !path.extname(name) ? `${name}.${ext}` : name;
-      }
-      return `${this.ytdlpBase(j)}.${ext}`;
-    }
-    if (j.kind === "file") return safeFileName(j.filename);
-    return `${this.ytdlpBase(j)}.${this.extFor(j)}`;
+    const ext = this.extFor(j);
+    if (j.kind !== "file") return `${this.ytdlpBase(j)}.${ext}`;
+    if (!j.customName) return safeFileName(j.filename);
+    const name = safeFileName(j.customName);
+    return ext && !path.extname(name) ? `${name}.${ext}` : name;
   }
 
   async run(j, rt) {
@@ -1635,7 +1564,7 @@ class Manager extends EventEmitter {
         if (j.pick && !j.streams.length) await this.resolvePick(j, rt);
         if (j.mode === "ytdlp") await this.runYtdlp(j, rt);
         else await this.runSegmented(j, rt);
-        if (j.mode === "segmented") await this.postProcess(j, rt);
+        if (j.mode === "segmented") await this.claimPaths((claim) => this.postProcess(j, rt, claim));
       } catch (e) {
         // Awaited here and not in the catch below, which has to read pausing and cancelling and set the status in one go.
         throw space.isFull(e) && !rt.ctrl.signal.aborted ? await this.fullError(j, e) : e;
@@ -1696,22 +1625,13 @@ class Manager extends EventEmitter {
       throw Object.assign(new Error("The download link stopped working. Start the download again from the website."), { retry: false });
     }
     if (route && !route.primary) {
-      const entry = await this.cache.get(j.url, { fresh: true, sourceAddress: route.address });
-      for (const st of j.streams) {
-        const f = (entry.info.formats || []).find((x) => String(x.format_id) === st.formatId);
-        if (!f) throw new Error("YouTube no longer offers this format. Remove the download and start it again.");
-        st.links = { ...st.links, [route.address]: { url: f.url, headers: f.http_headers || {} } };
-      }
+      const { info } = await this.cache.get(j.url, { fresh: true, sourceAddress: route.address });
+      for (const st of j.streams) st.links = { ...st.links, [route.address]: freshLink(info, st) };
       return;
     }
     const entry = await this.cache.get(j.url, { fresh: true });
     j.infoFile = entry.file;
-    for (const st of j.streams) {
-      const f = (entry.info.formats || []).find((x) => String(x.format_id) === st.formatId);
-      if (!f) throw new Error("YouTube no longer offers this format. Remove the download and start it again.");
-      st.url = f.url;
-      st.headers = f.http_headers || {};
-    }
+    for (const st of j.streams) Object.assign(st, freshLink(entry.info, st));
     this.saveSoon();
   }
 
@@ -1768,26 +1688,15 @@ class Manager extends EventEmitter {
     j.downloaded = j.streams.reduce((n, s) => n + streamBytes(s), 0);
   }
 
-  async postProcess(j, rt) {
+  async postProcess(j, rt, claim) {
     if (j.zip) {
       const mark = (f) => markFromInternet(f, j.url, j.streams[0]?.headers?.Referer);
-      j.filepath = await zip.extract(j, { dir: this.targetDir(j), signal: rt.ctrl.signal, place: { clean: safeFileName, unique: uniquePath, mark } });
+      j.filepath = await zip.extract(j, { dir: this.targetDir(j), signal: rt.ctrl.signal, place: { clean: safeFileName, unique: claim, mark } });
       return;
     }
-    const out = uniquePath(path.join(this.targetDir(j), this.targetName(j)));
+    const out = claim(path.join(this.targetDir(j), this.targetName(j)));
     if (j.kind === "file") {
-      const from = j.streams[0].path;
-      try {
-        await fs.promises.rename(from, out);
-      } catch {
-        // The download folder is on another drive. Copy without blocking the app; cleanup removes the original.
-        try {
-          await fs.promises.copyFile(from, out);
-        } catch (e) {
-          removeQuietly(out);
-          throw e;
-        }
-      }
+      await moveFile(j.streams[0].path, out); // cleanup removes a part file that had to be copied
       j.filepath = out;
       return;
     }
@@ -1818,7 +1727,7 @@ class Manager extends EventEmitter {
     }
     j.postProgress = 0;
     this.changed();
-    // A stopped or failed ffmpeg leaves a broken file behind; uniquePath made sure it is ours.
+    // A stopped or failed ffmpeg leaves a broken file behind; claim made sure it is ours.
     try {
       try {
         await this.ffmpeg(args, j, rt);
@@ -1827,7 +1736,7 @@ class Manager extends EventEmitter {
         removeQuietly(out);
         if (j.kind !== "video" || rt.ctrl.signal.aborted || space.isFull(e)) throw e;
         // Some codec pairs do not fit in MP4. MKV holds anything.
-        const mkv = uniquePath(out.replace(/\.mp4$/, ".mkv"));
+        const mkv = claim(out.replace(/\.mp4$/, ".mkv"));
         try {
           await this.ffmpeg(videoArgs("mkv", mkv), j, rt);
         } catch (e2) {
@@ -1840,7 +1749,7 @@ class Manager extends EventEmitter {
         const { dir, name } = path.parse(j.filepath);
         for (const s of subs) {
           const lang = cleanName(s.lang) || "und";
-          await moveFile(s.file, uniquePath(path.join(dir, `${name}.${lang}${s.auto ? ".auto" : ""}.srt`)));
+          await moveFile(s.file, claim(path.join(dir, `${name}.${lang}${s.auto ? ".auto" : ""}.srt`)));
         }
       }
     } finally {
@@ -1979,6 +1888,7 @@ class Manager extends EventEmitter {
       const proc = spawn(bin, args, { windowsHide: true, env: CHILD_ENV });
       rt.proc = proc;
       const tail = [];
+      let err = "";
       let partDone = 0, partId = null, partBytes = 0, buf = "";
       proc.stdout.on("data", (d) => {
         buf += d;
@@ -2006,7 +1916,7 @@ class Manager extends EventEmitter {
           else tail.push(line), tail.length > 8 && tail.shift();
         }
       });
-      proc.stderr.on("data", (d) => tail.push(String(d).trim()));
+      proc.stderr.on("data", (d) => (err = (err + d).slice(-8000)));
       proc.on("error", reject);
       proc.on("close", (code) => {
         rt.proc = null;
@@ -2015,7 +1925,10 @@ class Manager extends EventEmitter {
           rt.respawn = false;
           this.runYtdlp(j, rt).then(resolve, reject);
         } else if (code === 0) resolve();
-        else reject(space.toolError(tail.filter((t) => t.startsWith("ERROR")).pop() || tail.at(-1) || "yt-dlp failed", tail.join("\n")));
+        else {
+          const lines = err.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+          reject(space.toolError(lines.findLast((l) => l.startsWith("ERROR")) || lines.at(-1) || tail.at(-1) || "yt-dlp failed", `${tail.join("\n")}\n${err}`));
+        }
       });
       rt.ctrl.signal.addEventListener("abort", () => killTree(proc), { once: true });
     });
@@ -2063,4 +1976,4 @@ class Manager extends EventEmitter {
   }
 }
 
-module.exports = { Manager, FINISHED, ACTIVE, linkKey };
+module.exports = { Manager, linkKey, cleanName };

@@ -5,10 +5,11 @@ const path = require("path");
 const { EXIT } = require("../src/cli/errors");
 const { COMMANDS } = require("../src/cli/parse");
 const PKG_VERSION = require("../package.json").version;
-const { sha256, freePort, parseSingleJson, assertErrorJson, startHarness } = require("./cli-helpers");
+const { sha256, freePort } = require("./helpers");
+const { parseSingleJson, assertErrorJson, startHarness } = require("./cli-helpers");
 
 test("distinct exit codes cover usage, unreachable, bad URL, download failed, and not found", async (t) => {
-  const { root, fixtures, runCli } = await startHarness(t);
+  const { root, fixtures, runCli, add } = await startHarness(t);
 
   // Exit 2: usage errors
   const usageCases = [
@@ -52,9 +53,7 @@ test("distinct exit codes cover usage, unreachable, bad URL, download failed, an
   assertErrorJson(await runCli(["add", `${fixtures.base}/missing`, "--json"]), EXIT.DOWNLOAD_FAILED, "DOWNLOAD_FAILED");
   assertErrorJson(await runCli(["add", `${fixtures.base}/webpage`, "--json"]), EXIT.DOWNLOAD_FAILED, "DOWNLOAD_FAILED");
 
-  const addSlow = await runCli(["add", `${fixtures.base}/slow.bin`, "--name", "slow-timeout.bin", "--json"]);
-  assert.equal(addSlow.code, EXIT.OK, addSlow.stderr);
-  const slowId = parseSingleJson(addSlow.stdout).id;
+  const slowId = (await add("slow.bin")).id;
   assert.equal((await runCli(["pause", slowId, "--json"])).code, EXIT.OK);
   assertErrorJson(await runCli(["wait", slowId, "--timeout", "0.1", "--json"]), EXIT.TIMEOUT, "WAIT_TIMEOUT");
 
@@ -94,35 +93,16 @@ test("help and version flags output expected documentation and package version",
 });
 
 test("wait timeout exits 7 while active download keeps running to completion", async (t) => {
-  const { fixtures, runCli } = await startHarness(t);
+  const { fixtures, runCli, add, downloading } = await startHarness(t);
 
-  const addRes = await runCli([
-    "add",
-    `${fixtures.base}/slow.bin`,
-    "--name",
-    "slow-active-timeout.bin",
-    "--limit",
-    "128K",
-    "--json",
-  ]);
-  assert.equal(addRes.code, EXIT.OK, addRes.stderr);
-  const added = parseSingleJson(addRes.stdout);
-
-  let current = added;
-  const deadline = Date.now() + 10000;
-  while (Date.now() < deadline) {
-    const stRes = await runCli(["status", added.id, "--json"]);
-    assert.equal(stRes.code, EXIT.OK, stRes.stderr);
-    current = parseSingleJson(stRes.stdout);
-    if (current.state === "downloading" && current.bytesDone > 0) break;
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  assert.equal(current.state, "downloading", `Expected downloading state, got ${current.state}`);
+  const added = await add("slow.bin");
+  await downloading(added.id);
 
   const timedOutRes = await runCli(["wait", added.id, "--timeout", "0.1", "--json"]);
   const errPayload = assertErrorJson(timedOutRes, EXIT.TIMEOUT, "WAIT_TIMEOUT");
   assert.equal(errPayload.download.id, added.id);
 
+  fixtures.release("/slow.bin");
   const finalWaitRes = await runCli(["wait", added.id, "--timeout", "30", "--json"]);
   assert.equal(finalWaitRes.code, EXIT.OK, finalWaitRes.stderr);
   const done = parseSingleJson(finalWaitRes.stdout);

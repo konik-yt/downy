@@ -22,27 +22,26 @@ const NO_UPDATE = [0x8a15002b, -1978335189];
 
 function winget(args, onLine) {
   return new Promise((resolve, reject) => {
-    let proc;
-    try {
-      proc = spawn("winget", args, { windowsHide: true });
-    } catch (e) {
-      return reject(e);
-    }
+    const proc = spawn("winget", args, { windowsHide: true });
     const tail = [];
-    let buf = "";
-    const read = (d) => {
-      buf += d;
-      const parts = buf.split(/[\r\n]+/);
-      buf = parts.pop();
-      for (const line of parts.map((l) => l.trim()).filter(Boolean)) {
-        onLine?.(line);
-        tail.push(line);
-        if (tail.length > 6) tail.shift();
-      }
-      if (buf.trim()) onLine?.(buf.trim()); // progress bars redraw without a newline
+    const keep = (line) => {
+      tail.push(line);
+      if (tail.length > 6) tail.shift();
     };
-    proc.stdout.on("data", read);
-    proc.stderr.on("data", read);
+    for (const stream of [proc.stdout, proc.stderr]) {
+      let buf = "";
+      stream.on("data", (d) => {
+        buf += d;
+        const parts = buf.split(/[\r\n]+/);
+        buf = parts.pop();
+        for (const line of parts.map((l) => l.trim()).filter(Boolean)) {
+          onLine?.(line);
+          keep(line);
+        }
+        if (buf.trim()) onLine?.(buf.trim()); // progress bars redraw without a newline
+      });
+      stream.on("end", () => buf.trim() && keep(buf.trim()));
+    }
     proc.on("error", (e) => reject(e.code === "ENOENT"
       ? new Error("winget is not on this PC. Install App Installer from the Microsoft Store, then try again.")
       : e));
@@ -57,7 +56,6 @@ class Installer extends EventEmitter {
   constructor(dataDir) {
     super();
     this.stamp = path.join(dataDir, "yt-dlp-checked");
-    // { running, tool, label, received, total, error, done: [names] }
     this.state = { running: false, tool: null, label: "", received: 0, total: 0, error: null, done: [] };
   }
 
@@ -77,6 +75,7 @@ class Installer extends EventEmitter {
     this.set({ running: true, error: null, done: [] });
     let current = null;
     try {
+      await this.updating;
       for (const name of this.missing()) {
         current = name;
         await this.installOne(name);
@@ -111,12 +110,12 @@ class Installer extends EventEmitter {
     try {
       if (Date.now() - fs.statSync(this.stamp).mtimeMs < UPDATE_EVERY) return;
     } catch {}
-    try {
-      await winget(["upgrade", "--id", PACKAGES["yt-dlp"].id, ...FLAGS]);
-      fs.writeFileSync(this.stamp, new Date().toISOString());
-    } catch (e) {
-      console.error("yt-dlp update failed", e.message);
-    }
+    // install() waits for this, so two copies of winget never run at once.
+    this.updating = winget(["upgrade", "--id", PACKAGES["yt-dlp"].id, ...FLAGS])
+      .then(() => fs.writeFileSync(this.stamp, new Date().toISOString()))
+      .catch((e) => console.error("yt-dlp update failed", e.message))
+      .finally(() => tools.resetCache()); // the new version can be in another folder
+    await this.updating;
   }
 }
 

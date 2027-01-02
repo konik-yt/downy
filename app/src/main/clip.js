@@ -4,7 +4,7 @@
 // files that begin with ftyp, moov and sidx. The sidx lists the byte size and duration of
 // every fragment, so the fragments that cover a clip can be fetched with Range requests.
 // Those bytes, behind the init bytes (everything before the first fragment), play as a file.
-const { AbortError } = require("./segmented");
+const { AbortError, headersFor } = require("./segmented");
 
 const HEAD = 64 * 1024; // the index sits in the first few KB, so one small read usually holds it
 const MAX_HEAD = 4 * 1024 * 1024; // give up looking for the index past this
@@ -26,7 +26,7 @@ function parseClip(raw, duration = 0) {
     throw new Error("Enter the start and the end as times, like 1:15");
   }
   const clip = { start: Math.round(raw.start), end: Math.round(raw.end) };
-  if (clip.start < 0) throw new Error("The start can't be before 0:00");
+  if (raw.start < 0) throw new Error("The start can't be before 0:00");
   if (clip.end <= clip.start) throw new Error("The end must come after the start");
   if (duration > 0 && clip.end > Math.ceil(duration)) throw new Error(`The end is past the end of the video, ${timecode(Math.round(duration))}`);
   if (!Number.isSafeInteger(clip.end)) throw new Error("That time is too long");
@@ -82,6 +82,7 @@ function readSidx(buf, box) {
   let p = box.at + box.head;
   if (p + 12 > end) return null;
   const version = buf[p];
+  if (version > 1) return null;
   p += 8; // version, flags, reference_ID
   const timescale = buf.readUInt32BE(p);
   p += 4;
@@ -97,6 +98,7 @@ function readSidx(buf, box) {
     first = Number(buf.readBigUInt64BE(p + 8));
     p += 16;
   }
+  if (!Number.isSafeInteger(ept) || !Number.isSafeInteger(first)) return null;
   p += 2; // reserved
   const count = buf.readUInt16BE(p);
   p += 2;
@@ -119,7 +121,7 @@ function readIndex(buf) {
   const sidx = boxes.find((b) => b.type === "sidx");
   if (moov && sidx) {
     if (moov.at > sidx.at) return null;
-    const need = Math.max(moov.at + moov.size, sidx.at + sidx.size);
+    const need = sidx.at + sidx.size;
     if (need > buf.length) return { need };
     const index = readSidx(buf, sidx);
     return index && { ...index, initEnd: moov.at + moov.size };
@@ -169,26 +171,19 @@ function split(st, p) {
 
 async function fetchHead(st, bytes, { signal, refresh }) {
   for (let retried = false; ; retried = true) {
-    const headers = { ...st.headers, Range: `bytes=0-${bytes - 1}` };
-    delete headers["Accept-Encoding"];
-    let res;
+    const headers = headersFor(st, `bytes=0-${bytes - 1}`);
     try {
-      res = await fetch(st.url, { headers, signal });
-    } catch (e) {
-      if (signal?.aborted) throw new AbortError();
-      throw e;
-    }
-    if ((res.status === 403 || res.status === 410) && !retried) {
-      res.body?.cancel().catch(() => {});
-      await refresh();
-      continue;
-    }
-    if (res.status !== 206) {
-      res.body?.cancel().catch(() => {});
-      if (res.status === 200) return null; // no Range support, so the stream stays whole
-      throw new Error(`The server answered ${res.status}`);
-    }
-    try {
+      const res = await fetch(st.url, { headers, signal });
+      if ((res.status === 403 || res.status === 410) && !retried) {
+        res.body?.cancel().catch(() => {});
+        await refresh();
+        continue;
+      }
+      if (res.status !== 206) {
+        res.body?.cancel().catch(() => {});
+        if (res.status === 200) return null; // no Range support, so the stream stays whole
+        throw new Error(`The server answered ${res.status}`);
+      }
       return Buffer.from(await res.arrayBuffer());
     } catch (e) {
       if (signal?.aborted) throw new AbortError();

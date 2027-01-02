@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self'; style-src 'self'; font-src 'self'; script-src 'self'">
 <title>Scheduled downloads finished</title>
 <link rel="stylesheet" href="../../node_modules/@fontsource-variable/inter/index.css">
 <link rel="stylesheet" href="theme.css">
@@ -10,13 +10,13 @@
 <link rel="stylesheet" href="countdown.css">
 </head>
 <body>
-<main class="card countdown-card" id="card">
+<main class="card countdown-card">
   <div class="sky-art sky-card" aria-hidden="true"></div>
   <div class="countdown-body">
     <div class="countdown-icon" data-icon="hourglass" aria-hidden="true"></div>
     <div class="countdown-text">
-      <h1 class="title" id="heading">Scheduled downloads finished</h1>
-      <p class="sub countdown-msg" id="msg" aria-live="polite"></p>
+      <h1 class="title">Scheduled downloads finished</h1>
+      <p class="countdown-msg" id="msg" aria-live="polite"></p>
     </div>
   </div>
   <footer class="foot">
@@ -24,6 +24,7 @@
   </footer>
 </main>
 
+<script src="helpers.js"></script>
 <script src="icons.js"></script>
 <script src="countdown.js"></script>
 </body>

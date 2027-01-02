@@ -35,13 +35,14 @@ class ListDelta {
 
 const hasOwn = Object.prototype.hasOwnProperty;
 
-function sameValue(x, y) {
+// Compares rows from Manager.public: plain values, with a few small objects and arrays such as segments.
+function sameRow(x, y) {
   if (x === y) return true;
   if (!x || !y || typeof x !== "object" || typeof y !== "object") return false;
   if (Array.isArray(x)) {
     if (!Array.isArray(y) || x.length !== y.length) return false;
     for (let i = 0; i < x.length; i++) {
-      if (!sameValue(x[i], y[i])) return false;
+      if (!sameRow(x[i], y[i])) return false;
     }
     return true;
   }
@@ -50,7 +51,7 @@ function sameValue(x, y) {
   for (const k in x) {
     if (!hasOwn.call(x, k)) continue;
     countX++;
-    if (!hasOwn.call(y, k) || !sameValue(x[k], y[k])) return false;
+    if (!hasOwn.call(y, k) || !sameRow(x[k], y[k])) return false;
   }
   let countY = 0;
   for (const k in y) {
@@ -59,10 +60,4 @@ function sameValue(x, y) {
   return countX === countY;
 }
 
-// Rows from Manager.public: plain values, with a few small objects and arrays such as segments.
-function sameRow(a, b) {
-  if (a === b) return true;
-  return sameValue(a, b);
-}
-
-module.exports = { ListDelta, sameRow };
+module.exports = { ListDelta };

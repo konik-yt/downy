@@ -2,16 +2,13 @@
 // (the YouTube player) and video.js (videos on every other site yt-dlp knows).
 (() => {
   if (globalThis.__downy) return; // both scripts load this file on YouTube
-  const send = (msg) => new Promise((resolve) => {
+  const send = async (msg) => {
     try {
-      chrome.runtime.sendMessage(msg, (res) => {
-        if (chrome.runtime.lastError) resolve({ ok: false, error: "Downy was reloaded. Refresh this page." });
-        else resolve(res);
-      });
+      return await chrome.runtime.sendMessage(msg);
     } catch {
-      resolve({ ok: false, error: "Downy was reloaded. Refresh this page." });
+      return { ok: false, error: "Downy was reloaded. Refresh this page." };
     }
-  });
+  };
 
   const CSS = `
     :host { all: initial; position: absolute; top: 12px; right: 12px; z-index: 2147483647;
@@ -129,7 +126,7 @@
       this.pollTimer = null;
       this.missing = 0;
       this.doneId = null;
-      this.doneTimer = null;
+      this.idleTimer = null; // puts the button back to idle after a result was shown
     }
 
     onMainClick() {
@@ -142,7 +139,6 @@
     }
 
     clearDone() {
-      clearTimeout(this.doneTimer);
       this.doneId = null;
       this.setIdle();
       this.updateVisibility();
@@ -150,19 +146,7 @@
 
     // video: { id, url }. The button goes into `container`.
     attach(video, container) {
-      if (video.id !== this.video?.id) {
-        this.video = video;
-        this.formats = null;
-        this.formatsFor = null;
-        this.failedFor = null;
-        this.loading = null;
-        this.activeId = null;
-        clearTimeout(this.pollTimer);
-        clearTimeout(this.doneTimer);
-        this.doneId = null;
-        this.setIdle();
-        this.closeMenu();
-      }
+      if (video.id !== this.video?.id) this.setVideo(video);
       if (this.host.parentElement !== container) container.append(this.host);
       this.container = container;
       this.updateVisibility();
@@ -171,7 +155,21 @@
     detach() {
       this.host.remove();
       this.container = null;
-      this.video = null;
+      this.setVideo(null);
+    }
+
+    // Drops everything about the previous video, such as the download being followed.
+    setVideo(video) {
+      this.video = video;
+      this.formats = null;
+      this.formatsFor = null;
+      this.failedFor = null;
+      this.loading = null;
+      this.activeId = null;
+      clearTimeout(this.pollTimer);
+      this.doneId = null;
+      this.setIdle();
+      this.closeMenu();
     }
 
     get busy() {
@@ -188,6 +186,7 @@
     }
 
     setIdle() {
+      clearTimeout(this.idleTimer);
       this.text.textContent = "Download this video";
       this.fill.style.width = "0";
     }
@@ -236,6 +235,7 @@
       const vid = this.video?.id;
       if (this.formatsFor === vid && this.formats) return this.renderFormats();
       this.menu.replaceChildren(el("div", "note", "Reading formats…"));
+      this.failedFor = null; // hovering doesn't ask again after an error, but a click does
       let res = await this.prefetch();
       if (res && !res.ok && res.offline && this.video?.id === vid) res = await this.launchApp();
       // The user may have moved to another video while this was loading.
@@ -276,6 +276,8 @@
 
     async start(option) {
       this.closeMenu();
+      this.setIdle();
+      this.doneId = null;
       this.text.textContent = "Starting…";
       const vid = this.video.id;
       const res = await send({ type: "download", url: this.video.url, option: option.id });
@@ -284,7 +286,7 @@
         this.text.textContent = "Download failed";
         this.menu.replaceChildren(el("div", "note bad", res?.error || "Unknown error"));
         this.menu.classList.add("open");
-        setTimeout(() => this.setIdle(), 4000);
+        this.idleTimer = setTimeout(() => this.setIdle(), 4000);
         return;
       }
       let id = res.data.id;
@@ -354,11 +356,11 @@
         this.text.textContent = d.status === "done" ? "Saved. Show file" : d.status === "cancelled" ? "Cancelled" : "Download failed";
         if (d.status === "done") {
           this.doneId = d.id;
-          this.doneTimer = setTimeout(() => this.clearDone(), 8000);
+          this.idleTimer = setTimeout(() => this.clearDone(), 8000);
         } else if (d.status === "error") {
           this.menu.replaceChildren(el("div", "note bad", d.error || "Download failed"));
           this.menu.classList.add("open");
-          setTimeout(() => this.setIdle(), 4000);
+          this.idleTimer = setTimeout(() => this.setIdle(), 4000);
         }
         this.updateVisibility();
         return;
@@ -367,5 +369,5 @@
     }
   }
 
-  globalThis.__downy = { Overlay, send };
+  globalThis.__downy = { Overlay };
 })();

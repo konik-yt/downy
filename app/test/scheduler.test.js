@@ -12,18 +12,13 @@ function localMs(year, month, day, hour = 0, minute = 0) {
 
 function fakeManager(initial = []) {
   const jobs = new Map(initial.map((j) => [j.id, { ...j }]));
-  const calls = { release: 0, park: [] };
+  const calls = { park: [] };
   return {
-    jobs,
     calls,
-    add(job) {
-      jobs.set(job.id, { ...job });
-    },
     get(id) {
       return jobs.get(id);
     },
     releaseScheduled() {
-      calls.release++;
       const ids = [];
       for (const j of jobs.values()) {
         if (j.status === "scheduled" && j.onSchedule) {
@@ -35,16 +30,6 @@ function fakeManager(initial = []) {
     },
     parkScheduled(keep) {
       calls.park.push(keep);
-      for (const j of jobs.values()) {
-        if (j.onSchedule && (j.status === "queued" || j.status === "downloading")) {
-          if (keep) {
-            j.status = "scheduled";
-          } else {
-            j.status = "paused";
-            delete j.onSchedule;
-          }
-        }
-      }
     },
     pendingScheduled() {
       return [...jobs.values()].filter((j) => j.onSchedule);
@@ -66,6 +51,18 @@ function fakePower() {
       calls.awake.push(on);
     },
   };
+}
+
+const scheduled = (...ids) => ids.map((id) => ({ id, status: "scheduled", onSchedule: true }));
+
+// A Scheduler on a clock that stands at `clock.now`, over `jobs`. With `dir` it opens the schedule saved there.
+function setup(t, now, { jobs = scheduled("j1"), dir = tempDir(t) } = {}) {
+  const clock = { now };
+  const manager = fakeManager(jobs);
+  const power = fakePower();
+  const s = new Scheduler({ dataDir: dir, manager, power, now: () => clock.now, every: 1e9 });
+  t.after(() => s.close());
+  return { s, clock, manager, power, dir };
 }
 
 function finishJob(manager, id, status = "done") {
@@ -90,8 +87,7 @@ test("missing or broken schedule.json initializes defaults with handled at now",
   const dir = tempDir(t);
   fs.writeFileSync(path.join(dir, "schedule.json"), "{broken json");
   const now = localMs(2026, 11, 30, 3, 0);
-  const s = new Scheduler({ dataDir: dir, manager: fakeManager(), power: fakePower(), now: () => now, every: 1e9 });
-  t.after(() => s.close());
+  const { s } = setup(t, now, { dir });
 
   const view = s.get();
   assert.equal(view.start, "02:00");
@@ -108,11 +104,7 @@ test("missing or broken schedule.json initializes defaults with handled at now",
 });
 
 test("set validates fields, ignores bad values and unknown keys, and never fires a past start", (t) => {
-  const dir = tempDir(t);
-  const now = localMs(2026, 11, 30, 3, 0);
-  const manager = fakeManager([{ id: "j1", status: "scheduled", onSchedule: true }]);
-  const s = new Scheduler({ dataDir: dir, manager, power: fakePower(), now: () => now, every: 1e9 });
-  t.after(() => s.close());
+  const { s, manager, dir } = setup(t, localMs(2026, 11, 30, 3, 0));
 
   const view = s.set({
     start: "01:00",
@@ -127,6 +119,8 @@ test("set validates fields, ignores bad values and unknown keys, and never fires
   assert.equal(view.after, "sleep");
   assert.equal(view.running, false);
   assert.equal(manager.get("j1").status, "scheduled", "editing schedule must not fire past start");
+  assert.equal("extra" in view, false);
+  assert.equal("extra" in JSON.parse(fs.readFileSync(path.join(dir, "schedule.json"), "utf8")), false);
 
   const afterBad = s.set({ start: "24:00", stop: "bad", repeat: "hourly", after: "reboot" });
   assert.equal(afterBad.start, "01:00");
@@ -140,12 +134,7 @@ test("set validates fields, ignores bad values and unknown keys, and never fires
 });
 
 test("nothing happens before start time, and start time fires release and keepAwake", (t) => {
-  const dir = tempDir(t);
-  let now = localMs(2026, 11, 30, 1, 59);
-  const manager = fakeManager([{ id: "j1", status: "scheduled", onSchedule: true }]);
-  const power = fakePower();
-  const s = new Scheduler({ dataDir: dir, manager, power, now: () => now, every: 1e9 });
-  t.after(() => s.close());
+  const { s, clock, manager, power } = setup(t, localMs(2026, 11, 30, 1, 59));
 
   const changes = [];
   s.on("change", (v) => changes.push(v));
@@ -156,7 +145,7 @@ test("nothing happens before start time, and start time fires release and keepAw
   assert.deepEqual(power.calls.awake, []);
   assert.equal(changes.length, 0);
 
-  now = localMs(2026, 11, 30, 2, 0);
+  clock.now = localMs(2026, 11, 30, 2, 0);
   s.tick();
   assert.equal(s.get().running, true);
   assert.equal(manager.get("j1").status, "queued");
@@ -171,70 +160,50 @@ test("nothing happens before start time, and start time fires release and keepAw
 });
 
 test("start with no scheduled jobs opens no run", (t) => {
-  const dir = tempDir(t);
-  let now = localMs(2026, 11, 30, 1, 59);
-  const manager = fakeManager([]);
-  const power = fakePower();
-  const s = new Scheduler({ dataDir: dir, manager, power, now: () => now, every: 1e9 });
-  t.after(() => s.close());
+  const { s, clock, power } = setup(t, localMs(2026, 11, 30, 1, 59), { jobs: [] });
 
-  now = localMs(2026, 11, 30, 2, 0);
+  clock.now = localMs(2026, 11, 30, 2, 0);
   s.tick();
   assert.equal(s.get().running, false);
   assert.deepEqual(power.calls.awake, []);
 });
 
 test("stop time parks with keep=true for daily and keep=false for once", (t) => {
-  for (const [repeat, expectedKeep, expectedStatus, expectedOnSchedule] of [
-    ["daily", true, "scheduled", true],
-    ["once", false, "paused", undefined],
-  ]) {
-    const dir = tempDir(t);
-    let now = localMs(2026, 11, 30, 1, 0);
-    const manager = fakeManager([{ id: "j1", status: "scheduled", onSchedule: true }]);
-    const power = fakePower();
-    const s = new Scheduler({ dataDir: dir, manager, power, now: () => now, every: 1e9 });
-    t.after(() => s.close());
+  for (const [repeat, expectedKeep] of [["daily", true], ["once", false]]) {
+    const { s, clock, manager, power } = setup(t, localMs(2026, 11, 30, 1, 0));
 
     s.set({ start: "02:00", stop: "04:00", repeat, after: "sleep" });
 
-    now = localMs(2026, 11, 30, 2, 0);
+    clock.now = localMs(2026, 11, 30, 2, 0);
     s.tick();
     assert.equal(s.get().running, true);
     assert.equal(s.get().until, localMs(2026, 11, 30, 4, 0));
 
-    now = localMs(2026, 11, 30, 4, 0);
+    clock.now = localMs(2026, 11, 30, 4, 0);
     s.tick();
     assert.equal(s.get().running, false);
     assert.equal(s.get().countdown, null);
     assert.deepEqual(manager.calls.park, [expectedKeep]);
-    assert.equal(manager.get("j1").status, expectedStatus);
-    assert.equal(manager.get("j1").onSchedule, expectedOnSchedule);
     assert.deepEqual(power.calls.awake, [true, false]);
     assert.equal(power.calls.sleep, 0);
   }
 });
 
 test("stop time falls on the next day when stop < start", (t) => {
-  const dir = tempDir(t);
-  let now = localMs(2026, 11, 30, 22, 0);
-  const manager = fakeManager([{ id: "j1", status: "scheduled", onSchedule: true }]);
-  const power = fakePower();
-  const s = new Scheduler({ dataDir: dir, manager, power, now: () => now, every: 1e9 });
-  t.after(() => s.close());
+  const { s, clock, manager } = setup(t, localMs(2026, 11, 30, 22, 0));
 
   s.set({ start: "23:00", stop: "06:00", repeat: "daily" });
 
-  now = localMs(2026, 11, 30, 23, 0);
+  clock.now = localMs(2026, 11, 30, 23, 0);
   s.tick();
   assert.equal(s.get().running, true);
   assert.equal(s.get().until, localMs(2026, 12, 1, 6, 0));
 
-  now = localMs(2026, 12, 1, 5, 59);
+  clock.now = localMs(2026, 12, 1, 5, 59);
   s.tick();
   assert.equal(s.get().running, true);
 
-  now = localMs(2026, 12, 1, 6, 0);
+  clock.now = localMs(2026, 12, 1, 6, 0);
   s.tick();
   assert.equal(s.get().running, false);
   assert.deepEqual(manager.calls.park, [true]);
@@ -242,25 +211,20 @@ test("stop time falls on the next day when stop < start", (t) => {
 
 test("finish with after sleep counts down and calls power.sleep once after 60 s", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const dir = tempDir(t);
-  let now = localMs(2026, 11, 30, 1, 0);
-  const manager = fakeManager([{ id: "j1", status: "scheduled", onSchedule: true }]);
-  const power = fakePower();
-  const s = new Scheduler({ dataDir: dir, manager, power, now: () => now, every: 1e9 });
-  t.after(() => s.close());
+  const { s, clock, manager, power } = setup(t, localMs(2026, 11, 30, 1, 0));
 
   s.set({ start: "02:00", after: "sleep" });
 
-  now = localMs(2026, 11, 30, 2, 0);
+  clock.now = localMs(2026, 11, 30, 2, 0);
   s.tick();
   assert.equal(s.get().running, true);
 
-  now = localMs(2026, 11, 30, 2, 5);
+  clock.now = localMs(2026, 11, 30, 2, 5);
   finishJob(manager, "j1", "done");
   s.tick();
 
   assert.equal(s.get().running, false);
-  assert.deepEqual(s.get().countdown, { action: "sleep", at: now + 60_000 });
+  assert.deepEqual(s.get().countdown, { action: "sleep", at: clock.now + 60_000 });
   assert.deepEqual(power.calls.awake, [true, false]);
   assert.equal(power.calls.sleep, 0);
 
@@ -274,16 +238,11 @@ test("finish with after sleep counts down and calls power.sleep once after 60 s"
 
 test("cancelCountdown stops the pending power action", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const dir = tempDir(t);
-  let now = localMs(2026, 11, 30, 1, 0);
-  const manager = fakeManager([{ id: "j1", status: "scheduled", onSchedule: true }]);
-  const power = fakePower();
-  const s = new Scheduler({ dataDir: dir, manager, power, now: () => now, every: 1e9 });
-  t.after(() => s.close());
+  const { s, clock, manager, power } = setup(t, localMs(2026, 11, 30, 1, 0));
 
   s.set({ start: "02:00", after: "shutdown" });
 
-  now = localMs(2026, 11, 30, 2, 0);
+  clock.now = localMs(2026, 11, 30, 2, 0);
   s.tick();
   finishJob(manager, "j1", "done");
   s.tick();
@@ -296,20 +255,30 @@ test("cancelCountdown stops the pending power action", (t) => {
   assert.equal(power.calls.shutdown, 0);
 });
 
-test("finish when no released job is done runs no action", (t) => {
+test("cancelling from the change that ends the countdown does not stop the action", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const dir = tempDir(t);
-  let now = localMs(2026, 11, 30, 1, 0);
-  const manager = fakeManager([
-    { id: "j1", status: "scheduled", onSchedule: true },
-    { id: "j2", status: "scheduled", onSchedule: true },
-  ]);
-  const power = fakePower();
-  const s = new Scheduler({ dataDir: dir, manager, power, now: () => now, every: 1e9 });
-  t.after(() => s.close());
+  const { s, clock, manager, power } = setup(t, localMs(2026, 11, 30, 1, 0));
 
   s.set({ start: "02:00", after: "sleep" });
-  now = localMs(2026, 11, 30, 2, 0);
+  clock.now = localMs(2026, 11, 30, 2, 0);
+  s.tick();
+  finishJob(manager, "j1", "done");
+  s.tick();
+
+  // main.js closes the countdown window here, and a closed window cancels.
+  s.on("change", (view) => {
+    if (!view.countdown) s.cancelCountdown();
+  });
+  t.mock.timers.tick(60_000);
+  assert.equal(power.calls.sleep, 1);
+});
+
+test("finish when no released job is done runs no action", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { s, clock, manager, power } = setup(t, localMs(2026, 11, 30, 1, 0), { jobs: scheduled("j1", "j2") });
+
+  s.set({ start: "02:00", after: "sleep" });
+  clock.now = localMs(2026, 11, 30, 2, 0);
   s.tick();
 
   finishJob(manager, "j1", "error");
@@ -324,15 +293,10 @@ test("finish when no released job is done runs no action", (t) => {
 
 test("after nothing runs no action even when jobs finish done", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const dir = tempDir(t);
-  let now = localMs(2026, 11, 30, 1, 0);
-  const manager = fakeManager([{ id: "j1", status: "scheduled", onSchedule: true }]);
-  const power = fakePower();
-  const s = new Scheduler({ dataDir: dir, manager, power, now: () => now, every: 1e9 });
-  t.after(() => s.close());
+  const { s, clock, manager, power } = setup(t, localMs(2026, 11, 30, 1, 0));
 
   s.set({ start: "02:00", after: "nothing" });
-  now = localMs(2026, 11, 30, 2, 0);
+  clock.now = localMs(2026, 11, 30, 2, 0);
   s.tick();
 
   finishJob(manager, "j1", "done");
@@ -345,17 +309,12 @@ test("after nothing runs no action even when jobs finish done", (t) => {
 });
 
 test("missed start inside the window fires at once on restart", (t) => {
-  const dir = tempDir(t);
-  let now = localMs(2026, 11, 30, 1, 0);
-  const s1 = new Scheduler({ dataDir: dir, manager: fakeManager(), power: fakePower(), now: () => now, every: 1e9 });
+  const { s: s1, dir } = setup(t, localMs(2026, 11, 30, 1, 0), { jobs: [] });
   s1.set({ start: "02:00", stop: "06:00" });
   s1.close();
 
-  now = localMs(2026, 11, 30, 3, 30);
-  const manager2 = fakeManager([{ id: "j1", status: "scheduled", onSchedule: true }]);
-  const power2 = fakePower();
-  const s2 = new Scheduler({ dataDir: dir, manager: manager2, power: power2, now: () => now, every: 1e9 });
-  t.after(() => s2.close());
+  const { s: s2, manager: manager2, power: power2 } = setup(t, localMs(2026, 11, 30, 3, 30), { dir });
+  s2.start();
 
   assert.equal(s2.get().running, true);
   assert.equal(manager2.get("j1").status, "queued");
@@ -363,48 +322,34 @@ test("missed start inside the window fires at once on restart", (t) => {
 });
 
 test("missed start after the stop time does not fire and waits for the next day", (t) => {
-  const dir = tempDir(t);
-  let now = localMs(2026, 11, 30, 1, 0);
-  const s1 = new Scheduler({ dataDir: dir, manager: fakeManager(), power: fakePower(), now: () => now, every: 1e9 });
+  const { s: s1, dir } = setup(t, localMs(2026, 11, 30, 1, 0), { jobs: [] });
   s1.set({ start: "02:00", stop: "06:00" });
   s1.close();
 
-  now = localMs(2026, 11, 30, 7, 0);
-  const manager2 = fakeManager([{ id: "j1", status: "scheduled", onSchedule: true }]);
-  const power2 = fakePower();
-  const s2 = new Scheduler({ dataDir: dir, manager: manager2, power: power2, now: () => now, every: 1e9 });
-  t.after(() => s2.close());
+  const { s: s2, clock: clock2, manager: manager2 } = setup(t, localMs(2026, 11, 30, 7, 0), { dir });
+  s2.start();
 
   assert.equal(s2.get().running, false);
   assert.equal(manager2.get("j1").status, "scheduled");
   assert.equal(s2.get().next, localMs(2026, 12, 1, 2, 0));
 
-  now = localMs(2026, 12, 1, 2, 0);
+  clock2.now = localMs(2026, 12, 1, 2, 0);
   s2.tick();
   assert.equal(s2.get().running, true);
   assert.equal(manager2.get("j1").status, "queued");
 });
 
 test("schedule.json survives restart including an open run, which keeps releasing", (t) => {
-  const dir = tempDir(t);
-  let now = localMs(2026, 11, 30, 1, 0);
-  const manager1 = fakeManager([{ id: "j1", status: "scheduled", onSchedule: true }]);
-  const s1 = new Scheduler({ dataDir: dir, manager: manager1, power: fakePower(), now: () => now, every: 1e9 });
+  const { s: s1, clock: clock1, dir } = setup(t, localMs(2026, 11, 30, 1, 0));
   s1.set({ start: "02:00", stop: "06:00", repeat: "daily", after: "sleep" });
 
-  now = localMs(2026, 11, 30, 2, 0);
+  clock1.now = localMs(2026, 11, 30, 2, 0);
   s1.tick();
   assert.equal(s1.get().running, true);
   s1.close();
 
-  now = localMs(2026, 11, 30, 2, 30);
-  const manager2 = fakeManager([
-    { id: "j1", status: "scheduled", onSchedule: true },
-    { id: "j2", status: "scheduled", onSchedule: true },
-  ]);
-  const power2 = fakePower();
-  const s2 = new Scheduler({ dataDir: dir, manager: manager2, power: power2, now: () => now, every: 1e9 });
-  t.after(() => s2.close());
+  const { s: s2, manager: manager2, power: power2 } = setup(t, localMs(2026, 11, 30, 2, 30), { jobs: scheduled("j1", "j2"), dir });
+  s2.start();
 
   const view = s2.get();
   assert.equal(view.start, "02:00");
@@ -416,6 +361,24 @@ test("schedule.json survives restart including an open run, which keeps releasin
   assert.equal(manager2.get("j1").status, "queued");
   assert.equal(manager2.get("j2").status, "queued");
   assert.deepEqual(power2.calls.awake, [true]);
+});
+
+test("a run that finished before a restart announces its countdown to listeners", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const dir = tempDir(t);
+  const now = localMs(2026, 11, 30, 3, 0);
+  const run = { since: localMs(2026, 11, 30, 2, 0), until: null, ids: ["j1"] };
+  fs.writeFileSync(path.join(dir, "schedule.json"), JSON.stringify({ start: "02:00", stop: "", repeat: "daily", after: "shutdown", handled: run.since, run }));
+  const { s, power } = setup(t, now, { jobs: [{ id: "j1", status: "done" }], dir });
+
+  const changes = [];
+  s.on("change", (v) => changes.push(v));
+  s.start();
+  assert.deepEqual(changes.map((v) => v.countdown), [{ action: "shutdown", at: now + 60_000 }]);
+
+  s.cancelCountdown();
+  t.mock.timers.tick(60_000);
+  assert.equal(power.calls.shutdown, 0);
 });
 
 test("realPower records fake sleep and shutdown when DOWNY_FAKE_POWER is set", (t) => {
@@ -438,6 +401,39 @@ test("realPower records fake sleep and shutdown when DOWNY_FAKE_POWER is set", (
   assert.match(lines[0], /^sleep \d{4}-\d{2}-\d{2}T/);
   assert.match(lines[1], /^shutdown \d{4}-\d{2}-\d{2}T/);
   assert.equal(quitCalls, 0);
+});
+
+test("realPower shuts Windows down only after the downloads are saved, and quits with the error", async (t) => {
+  // power.js is loaded again with a fake execFile, so no version of it can reach the real shutdown.
+  const childProcess = require("child_process");
+  const file = require.resolve("../src/main/power");
+  const { execFile } = childProcess;
+  const loaded = require.cache[file];
+  const prev = process.env.DOWNY_FAKE_POWER;
+  const steps = [];
+  const denied = new Error("Access is denied");
+  childProcess.execFile = (command, args, options, done) => {
+    steps.push(command);
+    done(denied);
+  };
+  delete require.cache[file];
+  delete process.env.DOWNY_FAKE_POWER;
+  t.after(() => {
+    childProcess.execFile = execFile;
+    require.cache[file] = loaded;
+    if (prev !== undefined) process.env.DOWNY_FAKE_POWER = prev;
+  });
+
+  const power = require("../src/main/power").realPower({
+    save: async () => {
+      steps.push("save starts");
+      await new Promise((r) => setImmediate(r));
+      steps.push("saved");
+    },
+    quit: (err) => steps.push(err),
+  });
+  await power.shutdown();
+  assert.deepEqual(steps, ["save starts", "saved", "shutdown", denied]);
 });
 
 test("realPower keepAwake never requires electron in plain Node", (t) => {

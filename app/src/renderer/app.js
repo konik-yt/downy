@@ -1,4 +1,3 @@
-const $ = (id) => document.getElementById(id);
 const { parseQuery, siteOf, findTerms, applyDelta } = window;
 const state = {
   downloads: [],
@@ -19,7 +18,7 @@ const state = {
   secs: new Map(), // list sections by id
   speed: 0, // smoothed total download speed in bytes per second
   refocus: null, // the element to focus again after a keyboard move
-  run: null, // { ids, started, result }: the files that ran since the line was last empty
+  run: null, // { ids, over }: the files that ran since the line was last empty
   batchList: [], // batches built from the downloads, newest first
   batchById: new Map(), // batch id -> batch object
   batchPos: new Map(), // download id -> { k, n, next }: its place in its batch
@@ -38,23 +37,14 @@ const FAILED = new Set(["error", "cancelled"]);
 const PICKABLE = new Set(["queued", "paused", "error"]);
 const isActive = (d) => LIVE.has(d.status) || d.status === "queued" || d.status === "paused" || d.status === "scheduled";
 const TABS = [
-  { id: "downloads", label: "Downloads", tone: "live", test: isActive },
-  { id: "done", label: "Finished", tone: "", test: (d) => d.status === "done" },
-  { id: "failed", label: "Failed", tone: "bad", test: (d) => FAILED.has(d.status) },
+  { id: "downloads", label: "Downloads", tone: "live" },
+  { id: "done", label: "Finished", tone: "" },
+  { id: "failed", label: "Failed", tone: "bad" },
 ];
 
 // ---------------------------------------------------------------- helpers
 
-function size(n) {
-  if (!n) return "0 MB";
-  const u = ["B", "KB", "MB", "GB"];
-  let i = 0;
-  while (n >= 1024 && i < 3) {
-    n /= 1024;
-    i++;
-  }
-  return (i < 2 ? n.toFixed(0) : n.toFixed(1)) + " " + u[i];
-}
+const size = (n) => (n ? formatSize(n) : "0 MB");
 
 // "126.7 of 500.0 MB": the unit once when both sides share it.
 function sizeOf(a, b) {
@@ -63,21 +53,7 @@ function sizeOf(a, b) {
   return ux === uy ? `${x} of ${y} ${uy}` : `${x} ${ux} of ${y} ${uy}`;
 }
 
-function eta(s) {
-  if (s == null || !isFinite(s)) return "";
-  s = Math.round(s);
-  if (s < 60) return `${s} s left`;
-  const m = Math.round(s / 60); // round once, so 59.6 min becomes 1 h, not 60 min
-  if (m < 60) return `${m} min left`;
-  return `${Math.floor(m / 60)} h ${m % 60} min left`;
-}
-
-function el(tag, cls, text) {
-  const e = document.createElement(tag);
-  if (cls) e.className = cls;
-  if (text != null) e.textContent = text;
-  return e;
-}
+const eta = (s) => (s == null || !isFinite(s) ? "" : `${span(s)} left`);
 
 const files = (n) => `${n} ${n === 1 ? "file" : "files"}`;
 const sum = (list, fn) => list.reduce((t, d) => t + (fn(d) || 0), 0);
@@ -124,12 +100,10 @@ function makeTabs() {
 
 function renderTabs(snap) {
   const bar = $("tabs");
-  const counts = snap
-    ? { downloads: snap.activeCount, done: snap.done.length, failed: snap.failed.length }
-    : null;
+  const counts = { downloads: snap.activeCount, done: snap.done.length, failed: snap.failed.length };
   for (const b of bar.querySelectorAll(".tab")) {
     const t = TABS.find((x) => x.id === b.dataset.tab);
-    const n = counts ? counts[t.id] : state.downloads.filter(t.test).length;
+    const n = counts[t.id];
     const count = b.lastChild;
     roll(count, n ? String(n) : "");
     count.className = "n" + (n && t.tone ? " " + t.tone : "");
@@ -229,29 +203,21 @@ function folderKeys(done, counted = done) {
 
 // ------------------------------------------------------------------ search
 
-const searchCache = new Map();
+// By row object. A changed download arrives as a new object, and the old one is dropped with its fields.
+const searchCache = new WeakMap();
 
 function fieldsOf(d) {
-  let entry = searchCache.get(d.id);
-  if (entry && entry.ref === d) return entry.fields;
-  const dir = folderOf(d);
-  const key = `${d.title}\n${d.filename}\n${d.url}\n${dir}`;
-  if (!entry || entry.key !== key) {
-    entry = {
-      ref: d,
-      key,
-      fields: [d.title, d.filename, siteOf(d.url), savedIn(d), folderLabel(dir)]
-        .map((s) => (s || "").toLocaleLowerCase()),
-    };
-    searchCache.set(d.id, entry);
-  } else {
-    entry.ref = d;
+  let fields = searchCache.get(d);
+  if (!fields) {
+    fields = [d.title, d.filename, siteOf(d.url), savedIn(d), folderLabel(folderOf(d))]
+      .map((s) => (s || "").toLocaleLowerCase());
+    searchCache.set(d, fields);
   }
-  return entry.fields;
+  return fields;
 }
 
 const searching = () => state.tab !== "downloads" && state.terms.length > 0;
-// fieldsOf and parseQuery both give lower case already, so this is matchFields without folding every field again.
+// fieldsOf and parseQuery both give lower case already.
 const found = (d) => {
   const fields = fieldsOf(d);
   return state.terms.every((t) => fields.some((f) => f.includes(t)));
@@ -329,6 +295,9 @@ const isFull = (d) => LIVE.has(d.status) || d.status === "paused";
 // A section with more than CAP_OVER rows shows CAP_SHOW of them until the user asks for the rest.
 const CAP_OVER = 12;
 const CAP_SHOW = 8;
+// A paged section is the whole list, so it grows as the user scrolls instead of hiding rows behind a button.
+const isLong = (g) => g.items.length > CAP_OVER && !g.paged;
+const isCapped = (g) => isLong(g) && !prefs.expanded.has(g.id);
 // The Downloads tab shows this many of today's finished files when nothing runs.
 const TODAY_SHOW = 5;
 // The Finished list shows whole days until about this many rows are on the page, and as many again
@@ -450,7 +419,7 @@ function groups(view, snap) {
         curStart = new Date(y, m, day).getTime();
         curEnd = new Date(y, m, day + 1).getTime();
         curList = [d];
-        out.push({ id: `day-${ts}`, key: "day", label: dayLabel(ts), items: curList });
+        out.push({ id: `day-${curStart}`, key: "day", label: dayLabel(ts), items: curList });
       } else {
         curList.push(d);
       }
@@ -707,8 +676,7 @@ function trackSpeed() {
 // free up. A file with no known size stops the estimate there. A batch keeps to one slot,
 // so its files queue up behind each other there.
 function estimate(snap) {
-  const live = snap ? snap.live : state.downloads.filter((d) => LIVE.has(d.status));
-  const running = snap ? snap.running : live.filter((d) => d.status === "downloading");
+  const { live, running } = snap;
   const starts = new Map();
   const batches = new Map(); // batch id -> seconds until its last file is done
   if (!state.speed || !running.length) return { starts, batches, done: null };
@@ -721,8 +689,7 @@ function estimate(snap) {
   live.forEach((d, k) => serial(d) && slotOf.set(d.batch, k));
   const until = (id, s) => batches.set(id, Math.max(batches.get(id) ?? 0, s));
   const earliest = () => free.reduce((best, t, k) => (t < free[best] ? k : best), 0);
-  const queued = (snap ? [...snap.queued] : state.downloads.filter((x) => x.status === "queued"))
-    .sort((a, b) => (a.batch && a.batch === b.batch ? a.batchIndex - b.batchIndex : byOrder(a, b)));
+  const queued = [...snap.queued].sort((a, b) => (a.batch && a.batch === b.batch ? a.batchIndex - b.batchIndex : byOrder(a, b)));
   for (const d of queued) {
     const k = serial(d) && slotOf.has(d.batch) ? slotOf.get(d.batch) : earliest();
     if (!isFinite(free[k])) {
@@ -746,7 +713,7 @@ function estimate(snap) {
 function span(s) {
   s = Math.round(s);
   if (s < 60) return `${Math.max(1, s)} s`;
-  const m = Math.round(s / 60);
+  const m = Math.round(s / 60); // round once, so 59.6 min becomes 1 h, not 60 min
   return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
 }
 
@@ -780,9 +747,9 @@ function renderStatus(view, est, snap) {
   const paused = snap.paused;
   const scheduled = snap.scheduled;
   if (live.length || waiting.length) {
-    if (!state.run || state.run.result) state.run = { ids: new Set(), started: Date.now(), result: null };
+    if (!state.run || state.run.over) state.run = { ids: new Set(), over: false };
     for (const d of [...live, ...waiting]) state.run.ids.add(d.id);
-  } else if (state.run && !state.run.result) state.run.result = runResult(state.run);
+  } else if (state.run && !state.run.over) state.run.over = isOver(state.run);
 
   const box = $("status");
   box.hidden = view !== "busy";
@@ -849,14 +816,10 @@ function renderStatus(view, est, snap) {
   $("legendRight").textContent = files(bar.length);
 }
 
-// How a run ended. A run the user paused or cancelled has nothing to report.
-function runResult(run) {
+// A run the user paused goes on when it resumes, so it is not over yet. Neither is one with nothing saved or failed.
+function isOver(run) {
   const list = state.downloads.filter((d) => run.ids.has(d.id));
-  if (list.some((d) => d.status === "paused")) return null;
-  const done = list.filter((d) => d.status === "done");
-  const failed = list.filter((d) => d.status === "error").length;
-  if (!done.length && !failed) return null;
-  return { saved: done.length, failed };
+  return !list.some((d) => d.status === "paused") && list.some((d) => d.status === "done" || d.status === "error");
 }
 
 // A pixel bar with one block per file, each as wide as its file is big. A running
@@ -1121,10 +1084,6 @@ function render() {
       break;
     }
     let s = state.secs.get(g.id);
-    if (s && !!s.batch !== !!g.batch) {
-      s.el.remove();
-      s = null;
-    }
     if (!s) {
       s = makeSection(g);
       state.secs.set(g.id, s);
@@ -1137,9 +1096,8 @@ function render() {
     if (g.batch) updateBatchRow(s.batch, g.batch, est);
 
     const items = g.items;
-    // A paged section is the whole list, so it grows as the user scrolls instead of hiding rows behind a button.
-    const long = items.length > CAP_OVER && !g.paged;
-    const capped = long && !prefs.expanded.has(g.id);
+    const long = isLong(g);
+    const capped = isCapped(g);
     const shown = capped ? items.slice(0, CAP_SHOW) : g.paged ? items.slice(0, budget) : items;
     if (g.paged && shown.length < items.length) cut = true;
     // While a row is being dragged, its section keeps the order the user is making.
@@ -1174,7 +1132,7 @@ function render() {
   empty.hidden = gs.length > 0 || view === "idle";
   if (!empty.hidden) {
     if (searching()) {
-      const other = state.folder ? state.downloads.filter((d) => d.status === "done" && !inFolder(d, state.folder) && found(d)).length : 0;
+      const other = state.folder ? snap.done.filter((d) => !inFolder(d, state.folder) && found(d)).length : 0;
       const msg = `Nothing matches "${state.query.trim()}".` + (other ? ` ${files(other)} in other folders do.` : "");
       // Renders come with every progress tick, so rebuild only on a change to keep focus on the buttons.
       if (empty.dataset.sig !== msg) {
@@ -1593,12 +1551,9 @@ function renderBar(r, d) {
     bar.className = "segbar";
     bar.replaceChildren();
   }
-  const showBar = ["downloading", "paused", "queued", "merging", "converting"].includes(d.status);
-  bar.hidden = !showBar;
-  if (!showBar) return;
   const post = d.status === "merging" || d.status === "converting";
   bar.classList.toggle("post", post);
-  bar.classList.toggle("paused", d.status === "paused" || d.status === "queued");
+  bar.classList.toggle("paused", d.status === "paused");
   bar.classList.toggle("wait", !!d.indeterminate);
   const segs = post ? [{ s: 0, e: 1, p: d.postProgress || 0, live: true }]
     : d.segments.length ? d.segments : [{ s: 0, e: 1, p: d.progress, live: false }];
@@ -1683,7 +1638,6 @@ function updateBatchRow(c, b, est) {
   const going = b.files.filter((d) => LIVE.has(d.status) || (d.status === "paused" && d.progress > 0));
   if (b.state !== "finished" && going.length === 1) renderBar(c, going[0]);
   else {
-    c.bar.hidden = false;
     renderStrip(c.bar, b.files);
     c.bar.setAttribute("role", "img");
     c.bar.setAttribute("aria-label", `${b.saved} of ${n} saved, ${b.failed} failed`);
@@ -1799,7 +1753,7 @@ function wireDrag(r) {
       const rr = state.rows.get(row.dataset.id);
       if (rr) {
         setPlace(rr, k + 1);
-        rr.stateKey = null;
+        rr.stateKey = rr.lastD = null; // so the next render writes the real place again
       }
     });
   });
@@ -1864,12 +1818,20 @@ function isYoutube(url) {
   }
 }
 
+// Only the newest lookup may change the composer, and only while its link is still in the box.
+let linkRequest = 0;
+
 async function addFile(url) {
+  const req = ++linkRequest;
   const send = $("sendBtn");
   send.disabled = true;
   setHint("Checking the link", false, "loader");
   try {
     const res = await downy.addFile(url, undefined, state.scheduleMode);
+    if (req !== linkRequest || $("url").value.trim() !== url) {
+      if (!res.ok) toast(res.error, true);
+      return;
+    }
     if (!res.ok) return setHint(res.error, true, "alert");
     if (res.data.zip) return openZip(url, res.data.zip);
     if (res.data.dupe) {
@@ -1883,15 +1845,13 @@ async function addFile(url) {
     state.folder = null;
     flash(res.data.id);
   } finally {
-    send.disabled = false;
+    // A newer request owns the button now.
+    if (req === linkRequest) send.disabled = false;
   }
 }
 
-// Only the newest lookup may open the picker, and only while its link is still in the box.
-let formatsRequest = 0;
-
 async function getFormats(url) {
-  const req = ++formatsRequest;
+  const req = ++linkRequest;
   const send = $("sendBtn");
   send.disabled = true;
   send.classList.add("busy");
@@ -1901,7 +1861,7 @@ async function getFormats(url) {
   setHint("Reading formats from YouTube", false, "loader");
   try {
     const res = await downy.formats(url);
-    if (req !== formatsRequest || $("url").value.trim() !== url) return;
+    if (req !== linkRequest || $("url").value.trim() !== url) return;
     if (!res.ok) {
       setHint(res.error, true, "alert");
       return;
@@ -1913,7 +1873,7 @@ async function getFormats(url) {
   } finally {
     // A newer request owns the button now, and an error from this stale one is dropped.
     // eslint-disable-next-line no-unsafe-finally
-    if (req !== formatsRequest) return;
+    if (req !== linkRequest) return;
     send.disabled = false;
     send.classList.remove("busy");
     send.dataset.icon = "arrowUp";
@@ -1952,10 +1912,7 @@ function openZip(url, zip) {
 
 function renderZip(p) {
   const { url, zip } = state.picker;
-  const head = el("div", "pick-head");
-  const txt = el("div");
-  txt.append(el("div", "pick-title", zip.title), el("div", "pick-sub", `${files(zip.files.length)}, ${size(zip.size)}`));
-  head.append(el("span", "ft-tile", "ZIP"), txt);
+  const head = pickHead(el("span", "ft-tile", "ZIP"), zip.title, `${files(zip.files.length)}, ${size(zip.size)}`);
   const some = el("button", "btn primary");
   const whole = el("button", "btn", "Download whole archive");
   const cancel = el("button", "btn ghost", "Cancel");
@@ -2004,10 +1961,8 @@ function dupeBox(dupes) {
 // A pasted file link Downy already has: download it again, or leave it.
 function renderDupe(p) {
   const { url, dupe } = state.picker;
-  const head = el("div", "pick-head");
-  const txt = el("div");
-  txt.append(el("div", "pick-title", dupe.title), el("div", "pick-sub", size(dupe.size) || "Size unknown"));
-  head.append(el("span", "ft-tile", (dupe.ext || "file").toUpperCase().slice(0, 4)), txt);
+  const tile = el("span", "ft-tile", (dupe.ext || "file").toUpperCase().slice(0, 4));
+  const head = pickHead(tile, dupe.title, dupe.size ? size(dupe.size) : "Size unknown");
   const again = el("button", "btn primary", "Download again");
   const cancel = el("button", "btn ghost", "Cancel");
   for (const b of [again, cancel]) b.type = "button";
@@ -2047,18 +2002,16 @@ function renderPicker() {
   if (state.picker.paste) return renderPaste(p);
   if (state.picker.playlist) return renderPlaylist(p);
   const { info } = state.picker;
-  const head = el("div", "pick-head");
   const img = el("img");
   img.src = info.thumbnail || "";
   img.alt = "";
   img.referrerPolicy = "no-referrer";
-  const txt = el("div");
-  txt.append(el("div", "pick-title", info.title || ""), el("div", "pick-sub", info.channel || ""));
+  const head = pickHead(img, info.title || "", info.channel || "");
   const trim = el("button", "link pick-trim", state.picker.trim ? "Cancel trim" : "Trim");
   trim.type = "button";
   trim.setAttribute("aria-expanded", String(state.picker.trim));
   trim.onclick = toggleTrim;
-  head.append(img, txt, ...(info.list ? [playlistLink(info.list)] : []), trim);
+  head.append(...(info.list ? [playlistLink(info.list)] : []), trim);
 
   const groups = [
     ["Video", info.options.filter((o) => o.kind === "video")],
@@ -2075,8 +2028,7 @@ function renderPicker() {
     for (const o of opts) {
       const b = el("button", "pick");
       b.type = "button";
-      const label = o.kind === "video" ? o.label.replace(/^MP4 file, quality /, "") : o.kind === "mp3" ? "MP3" : "M4A";
-      b.append(el("b", "", label), el("span", "", [o.kind === "video" ? "MP4" : "Audio", o.sizeText].filter(Boolean).join(", ")));
+      b.append(el("b", "", shortQuality(o)), el("span", "", [o.kind === "video" ? "MP4" : "Audio", o.sizeText].filter(Boolean).join(", ")));
       b.title = state.settings?.organize ? `${o.label}, saved to YouTube / ${o.folder}` : o.label;
       b.dataset.id = o.id;
       b.onclick = () => startDownload(o);
@@ -2107,29 +2059,7 @@ function subsControl(tracks, picked) {
   const label = el("span", "subs-label");
   sum.append(arrow, label, el("span", "subs-hint", "Video formats only"));
   const list = el("div", "subs-list");
-  const updateSummary = () => {
-    const names = tracks.filter((t) => picked.has(t.id)).map((t) => (t.auto ? `${t.name} (auto)` : t.name));
-    label.replaceChildren("Subtitles: ", el("b", "", names.length ? names.join(", ") : "None"));
-  };
-  let autoShown = false;
-  for (const t of tracks) {
-    if (t.auto && !autoShown) {
-      autoShown = true;
-      list.append(el("div", "subs-group", "Auto-generated"));
-    }
-    const row = el("label", "subs-item");
-    const cb = el("input");
-    cb.type = "checkbox";
-    cb.checked = picked.has(t.id);
-    cb.onchange = () => {
-      if (cb.checked) picked.add(t.id);
-      else picked.delete(t.id);
-      updateSummary();
-    };
-    row.append(cb, el("span", "", t.name));
-    list.append(row);
-  }
-  updateSummary();
+  fillSubs(tracks, picked, label, list);
   box.append(sum, list);
   return box;
 }
@@ -2214,23 +2144,25 @@ function tabOf(d) {
 
 // Opens the tab and the section that hold a download, so a new or focused download is never hidden.
 function reveal(id) {
-  const d = state.byId.get(id) || state.downloads.find((x) => x.id === id);
+  const d = state.byId.get(id);
   if (!d) return;
   if (state.tab !== tabOf(d) || state.folder) openTab(tabOf(d));
   if (searching() && !found(d)) clearSearch();
-  const g = groups(viewOf()).find((x) => x.items.some((y) => y.id === id));
+  const gs = groups(viewOf());
+  const g = gs.find((x) => x.items.some((y) => y.id === id));
   if (!g) return;
   const at = g.items.findIndex((y) => y.id === id);
-  if (g.paged) {
-    if (at >= state.shownRows) {
-      state.shownRows = at + 1;
-      render();
-    }
-  } else if (at >= CAP_SHOW && g.items.length > CAP_OVER && !prefs.expanded.has(g.id)) {
+  // The Finished list stops after shownRows rows, so it has to reach this section, or this row when paged.
+  const above = sum(gs.slice(0, gs.indexOf(g)), (x) => (isCapped(x) ? CAP_SHOW : x.items.length));
+  const rows = above + (g.paged ? at + 1 : 1);
+  const hidden = at >= CAP_SHOW && isCapped(g);
+  if (!hidden && rows <= state.shownRows) return;
+  if (hidden) {
     prefs.expanded.add(g.id);
     savePrefs();
-    render();
   }
+  state.shownRows = Math.max(state.shownRows, rows);
+  render();
 }
 
 function flash(id) {
@@ -2250,12 +2182,21 @@ function flash(id) {
 
 const LIMITS = { connections: [1, 32], maxActive: [1, 10] };
 const RATE_UNITS = { KB: 1024, MB: 1048576 };
+// The switches in Settings, each named after its setting.
+const SWITCHES = ["organize", "subtitleFiles", "allNetworks", "limitOn", "confirm", "warnDuplicates", "showOnStart", "closeToTray", "openAtLogin", "notify"];
 const formatRateValue = (bytes, unit) => (bytes / RATE_UNITS[unit]).toFixed(2).replace(/\.?0+$/, "");
+
+// The rate typed into a form's speed fields, or null when it is not a number above 0.
+function readRate(form) {
+  const unit = form.elements.limitUnit.value;
+  const value = Number(form.elements.speedLimit.value);
+  return value > 0 && Number.isFinite(value) ? { bytes: Math.round(value * RATE_UNITS[unit]), unit } : null;
+}
 
 let limitTargetId = null;
 
 function openLimitDialog(id) {
-  const d = state.byId.get(id) || state.downloads.find((x) => x.id === id);
+  const d = state.byId.get(id);
   if (!d) return;
   limitTargetId = id;
   const form = $("limitForm");
@@ -2284,7 +2225,7 @@ function stopCheck() {
 }
 
 function openCheckDialog(id) {
-  const d = state.byId.get(id) || state.downloads.find((x) => x.id === id);
+  const d = state.byId.get(id);
   if (!d) return;
   stopCheck();
   checking.id = id;
@@ -2333,7 +2274,7 @@ function renderSettings() {
   $("setDir").title = s.downloadDir;
   $("welcomeDir").textContent = s.downloadDir;
   $("openFolder").title = `Open the download folder, ${s.downloadDir}`;
-  for (const name of ["organize", "subtitleFiles", "allNetworks", "limitOn", "confirm", "warnDuplicates", "showOnStart", "closeToTray", "openAtLogin", "notify"]) f.elements[name].checked = !!s[name];
+  for (const name of SWITCHES) f.elements[name].checked = !!s[name];
   const unit = s.limitUnit === "KB" ? "KB" : "MB";
   const speedIn = f.elements.speedLimit;
   const unitSel = f.elements.limitUnit;
@@ -2487,7 +2428,6 @@ async function installTools() {
   renderTools();
   const res = await call(downy.installTools);
   if (res) Object.assign(state, { install: res.install, tools: res.tools });
-  renderTools();
   renderSettings();
 }
 
@@ -2579,6 +2519,23 @@ async function saveSchedule(patch) {
 
 // ------------------------------------------------------------------ setup
 
+// Closes a dialog on a click beside it. Selecting text with the mouse can end outside the dialog,
+// which must not close it.
+function closeOnOutsideClick(dialog) {
+  let pressedOutside = false;
+  dialog.addEventListener("mousedown", (e) => pressedOutside = e.target === dialog);
+  dialog.addEventListener("click", (e) => {
+    if (pressedOutside && e.target === dialog) dialog.close();
+  });
+}
+
+function showMaximized(maximized) {
+  const b = $("maxBtn");
+  b.dataset.icon = maximized ? "restore" : "square";
+  b.setAttribute("aria-label", maximized ? "Restore" : "Maximize");
+  paintIcons(b.parentElement);
+}
+
 function wire() {
   addEventListener("resize", fitSky);
   fitSky();
@@ -2586,12 +2543,7 @@ function wire() {
   paintIcons();
 
   for (const b of document.querySelectorAll("[data-win]")) b.onclick = () => downy.windowAction(b.dataset.win);
-  downy.onWindow(({ maximized }) => {
-    const b = $("maxBtn");
-    b.dataset.icon = maximized ? "restore" : "square";
-    b.setAttribute("aria-label", maximized ? "Restore" : "Maximize");
-    paintIcons(b.parentElement);
-  });
+  downy.onWindow(({ maximized }) => showMaximized(maximized));
   document.querySelector(".titlebar").addEventListener("dblclick", (e) => {
     if (!e.target.closest("button")) downy.windowAction("maximize");
   });
@@ -2681,7 +2633,7 @@ function wire() {
     render();
   });
   document.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "f") {
+    if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === "f") {
       if (document.querySelector("dialog[open]")) return;
       e.preventDefault();
       if (state.tab === "downloads") openTab("done");
@@ -2690,20 +2642,20 @@ function wire() {
       input.select();
       return;
     }
-    if ((e.ctrlKey || e.metaKey) && !e.altKey && ["1", "2", "3"].includes(e.key)) {
+    if (e.ctrlKey && !e.altKey && ["1", "2", "3"].includes(e.key)) {
       if (document.querySelector("dialog[open]")) return;
       e.preventDefault();
       openTab(TABS[e.key - 1].id);
       return;
     }
-    if (e.key !== "Escape") return;
+    if (e.key !== "Escape" || document.querySelector("dialog[open]")) return;
     if (state.picker) {
       if (e.target === $("search")) e.preventDefault();
       closePicker();
-    } else if (state.select && !document.querySelector("dialog[open]")) {
+    } else if (state.select) {
       if (e.target === $("search")) e.preventDefault();
       endSelect();
-    } else if (state.tab !== "downloads" && !document.querySelector("dialog[open]")) {
+    } else if (state.tab !== "downloads") {
       if (state.query) {
         e.preventDefault();
         clearSearch(document.activeElement === $("search"));
@@ -2753,16 +2705,12 @@ function wire() {
     $("openSettings").setAttribute("aria-pressed", "true");
   };
   dialog.addEventListener("close", () => $("openSettings").setAttribute("aria-pressed", "false"));
-  dialog.addEventListener("click", (e) => {
-    if (e.target === dialog) dialog.close();
-  });
+  closeOnOutsideClick(dialog);
   $("openSettings").onclick = openSettings;
 
   const limitDialog = $("limitDialog");
   const limitForm = $("limitForm");
-  limitDialog.addEventListener("click", (e) => {
-    if (e.target === limitDialog) limitDialog.close();
-  });
+  closeOnOutsideClick(limitDialog);
   $("limitClear").onclick = async () => {
     if (!limitTargetId) return;
     try {
@@ -2774,16 +2722,14 @@ function wire() {
     e.preventDefault();
     if (!limitTargetId) return;
     const speedIn = limitForm.elements.speedLimit;
-    const unitSel = limitForm.elements.limitUnit;
-    const value = Number(speedIn.value.trim());
-    const unit = unitSel.value === "KB" ? "KB" : "MB";
-    if (!speedIn.value.trim() || !Number.isFinite(value) || value <= 0) {
+    const rate = readRate(limitForm);
+    if (!rate) {
       speedIn.focus();
       speedIn.select();
       return;
     }
     try {
-      await call(downy.setLimit, limitTargetId, Math.round(value * RATE_UNITS[unit]));
+      await call(downy.setLimit, limitTargetId, rate.bytes);
       limitDialog.close();
     } catch {}
   });
@@ -2795,12 +2741,7 @@ function wire() {
   });
   $("checkForm").elements.checksum.addEventListener("input", () => showCheck(""));
   $("checkClose").onclick = () => checkDialog.close();
-  // Selecting a checksum with the mouse can end outside the dialog, which must not close it.
-  let pressedOutside = false;
-  checkDialog.addEventListener("mousedown", (e) => pressedOutside = e.target === checkDialog);
-  checkDialog.addEventListener("click", (e) => {
-    if (pressedOutside && e.target === checkDialog) checkDialog.close();
-  });
+  closeOnOutsideClick(checkDialog);
   // The close event comes a moment after the dialog closes. By then it can be open for another file.
   checkDialog.addEventListener("close", () => {
     if (!checkDialog.open) stopCheck();
@@ -2861,21 +2802,15 @@ function wire() {
       }
     });
   }
-  for (const name of ["organize", "subtitleFiles", "allNetworks", "limitOn", "confirm", "warnDuplicates", "showOnStart", "closeToTray", "openAtLogin", "notify"]) {
+  for (const name of SWITCHES) {
     form.elements[name].addEventListener("change", (e) => saveSetting({ [name]: e.target.checked }));
   }
   const saveRate = () => {
-    const speedIn = form.elements.speedLimit;
-    const unitSel = form.elements.limitUnit;
-    const value = Number(speedIn.value.trim());
-    const limitUnit = unitSel.value === "KB" ? "KB" : "MB";
-    if (!speedIn.value.trim() || !Number.isFinite(value) || value <= 0) {
-      const savedUnit = state.settings.limitUnit === "KB" ? "KB" : "MB";
-      speedIn.value = formatRateValue(state.settings.speedLimit, savedUnit);
-      unitSel.value = savedUnit;
-      return;
-    }
-    saveSetting({ speedLimit: Math.round(value * RATE_UNITS[limitUnit]), limitUnit });
+    const rate = readRate(form);
+    if (rate) return saveSetting({ speedLimit: rate.bytes, limitUnit: rate.unit });
+    const savedUnit = state.settings.limitUnit === "KB" ? "KB" : "MB";
+    form.elements.speedLimit.value = formatRateValue(state.settings.speedLimit, savedUnit);
+    form.elements.limitUnit.value = savedUnit;
   };
   form.elements.speedLimit.addEventListener("change", saveRate);
   form.elements.limitUnit.addEventListener("change", saveRate);
@@ -2911,6 +2846,12 @@ function wire() {
   $("schStop").addEventListener("input", onStop);
   $("schStop").addEventListener("change", onStop);
   $("schAfter").addEventListener("change", (e) => saveSchedule({ after: e.target.value }));
+  // A time left empty is never saved, so the field goes back to the saved one.
+  for (const time of [$("schStart"), $("schStop")]) {
+    time.addEventListener("blur", () => {
+      if (!time.value) renderSchedule();
+    });
+  }
 
   downy.onDownloads((delta) => {
     const list = applyDelta(state.byId, delta);
@@ -2949,11 +2890,7 @@ function wire() {
     openPlaylist(url);
   });
   downy.onGrab((listing) => openGrab(listing));
-  downy.onFocus((id) => {
-    state.folder = null;
-    render();
-    flash(id);
-  });
+  downy.onFocus((id) => flash(id));
 }
 
 // An update named a row this window never got, so it reads the whole list again.
@@ -2974,17 +2911,13 @@ async function resync() {
   Object.assign(state, { downloads: res.data.downloads, settings: res.data.settings, tools: res.data.tools, extension: res.data.extension, update: res.data.update, install: res.data.install, schedule: res.data.schedule });
   state.steps = toolsMissing() ? 3 : 2;
   $("folderStepCount").textContent = `Step 1 of ${state.steps}`;
-  if (res.data.maximized) {
-    $("maxBtn").dataset.icon = "restore";
-    paintIcons($("maxBtn").parentElement);
-  }
+  showMaximized(res.data.maximized);
   trackSpeed();
   render();
   renderSettings();
   renderSchedule();
   renderExtension();
   renderUpdate();
-  renderTools();
   defaultHint();
   // With nothing to run, the box waits under the heading. Pasting works anywhere in the window.
   if (!state.downloads.some(isActive)) $("url").focus();

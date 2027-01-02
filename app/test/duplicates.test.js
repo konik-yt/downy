@@ -2,21 +2,16 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("fs");
 const path = require("path");
-const { Manager, linkKey } = require("../src/main/manager");
+const { linkKey } = require("../src/main/manager");
 const { tempDir } = require("./helpers");
+const { manager } = require("./manager-helpers");
 
 // A Manager over saved rows, like Downy after a restart. Nothing in these rows runs.
 function withRows(t, rows) {
-  const root = tempDir(t, "downy-dupes-");
-  const dataDir = path.join(root, "data");
-  fs.mkdirSync(dataDir, { recursive: true });
-  const file = path.join(root, "saved.bin");
+  const file = path.join(tempDir(t), "saved.bin");
   fs.writeFileSync(file, "x");
-  const filled = rows.map((r, i) => ({ id: `j${i}`, created: 1000 + i, downloaded: 0, streams: [], ...r, filepath: r.filepath === "here" ? file : r.filepath || "" }));
-  fs.writeFileSync(path.join(dataDir, "downloads.json"), JSON.stringify(filled));
-  const m = new Manager({ dataDir, cache: {}, settings: { get: () => ({ downloadDir: path.join(root, "Downy"), connections: 4, maxActive: 3 }) } });
-  t.after(() => m.shutdown());
-  return m;
+  const saved = rows.map((r, i) => ({ id: `j${i}`, created: 1000 + i, downloaded: 0, streams: [], ...r, filepath: r.filepath === "here" ? file : r.filepath || "" }));
+  return manager(t, { saved }).m;
 }
 
 test("linkKey matches the same YouTube video across link styles and ignores the #part", () => {

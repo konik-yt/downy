@@ -62,9 +62,9 @@ function split(size, n) {
 // Bytes per second of one connection on a network, or 0 before it has sent anything.
 const speed = (slot) => (slot.secs ? slot.bytes / slot.secs : 0);
 
+// fetch joins the values of two headers that differ only in case, so any spelling of these two goes.
 function headersFor(st, range) {
-  const h = { ...st.headers };
-  delete h["Accept-Encoding"];
+  const h = Object.fromEntries(Object.entries(st.headers || {}).filter(([name]) => !/^(accept-encoding|range)$/i.test(name)));
   if (range) h.Range = range;
   return h;
 }
@@ -134,20 +134,34 @@ async function probe(st, signal) {
  * speed limit holds the connection back without touching the segments.
  */
 async function downloadStream(st, opts) {
+  try {
+    await transfer(st, opts);
+  } catch (e) {
+    // fetch has an abort error of its own, which callers do not know.
+    throw opts.signal.aborted ? new AbortError() : e;
+  }
+}
+
+async function transfer(st, opts) {
   const { signal } = opts;
   let refreshing = null;
-  const refresh = () => (refreshing ??= opts.refresh().finally(() => setTimeout(() => (refreshing = null), 5000)));
+  // Connections that are refused together share one fresh link. A failed try is not kept, so the next one asks again.
+  const refresh = () => (refreshing ??= opts.refresh().then(
+    () => void setTimeout(() => (refreshing = null), 5000).unref(),
+    (e) => {
+      refreshing = null;
+      throw e;
+    },
+  ));
 
   if (!st.size || st.ranges === undefined) {
     let info;
     try {
       info = await probe(st, signal);
     } catch (e) {
-      if (signal.aborted) throw new AbortError();
-      if (e.status === 403 || e.status === 410) {
-        await refresh();
-        info = await probe(st, signal);
-      } else throw e;
+      if (e.status !== 403 && e.status !== 410) throw e;
+      await refresh();
+      info = await probe(st, signal);
     }
     st.ranges = info.ranges;
     if (info.size) {
@@ -184,7 +198,7 @@ async function downloadStream(st, opts) {
 
 function runWorkers(st, fh, opts) {
   const { signal, onBytes, refresh, refreshRoute, routes } = opts;
-  const connections = () => Math.max(1, opts.connections);
+  const connections = Math.max(1, opts.connections);
   const pool = routes?.length >= 2
     ? routes.map((route) => ({ route, running: 0, dead: false, refreshed: false, refreshing: null, agent: route.primary ? null : agentFor(route.address), bytes: 0, secs: 0 }))
     : null;
@@ -247,7 +261,7 @@ function runWorkers(st, fh, opts) {
     const pickSlot = (spread) => {
       let best = null;
       for (const s of pool) {
-        if (s.dead || s.running >= connections()) continue;
+        if (s.dead || s.running >= connections) continue;
         if (!best || (spread ? s.running < best.running : speed(s) > speed(best))) best = s;
       }
       return best;
@@ -258,7 +272,7 @@ function runWorkers(st, fh, opts) {
         if (!running) finish();
         return;
       }
-      while (pool ? true : running < connections()) {
+      while (pool ? true : running < connections) {
         const free = st.segments.find((s) => !s.busy && s.pos <= s.end);
         const slot = pool ? pickSlot(!!free) : null;
         if (pool && !slot) break;
@@ -334,8 +348,9 @@ function runWorkers(st, fh, opts) {
               }
               return die(new Error(`The server answered ${res.status}`));
             }
-            if (++attempts > 3) throw Object.assign(new Error("YouTube refused the download link. Try again later."), { retry: false });
+            if (attempts >= 3) throw Object.assign(new Error("YouTube refused the download link. Try again later."), { retry: false });
             await refresh();
+            attempts++;
             continue;
           }
           if (res.status !== 206) {
@@ -374,7 +389,6 @@ function runWorkers(st, fh, opts) {
               if (tp) await tp;
             }
           } finally {
-            seg.writing = 0;
             if (!ended) reader.cancel().catch(() => {});
             reader.releaseLock();
           }
@@ -432,9 +446,7 @@ async function single(st, { signal, onBytes, throttle }) {
       if (tp) await tp;
     }
   } catch (e) {
-    if (writeError) throw writeError;
-    if (signal.aborted) throw new AbortError();
-    throw e;
+    throw writeError || e;
   } finally {
     if (reader) {
       if (!ended) reader.cancel().catch(() => {});
@@ -457,4 +469,4 @@ function streamBytes(st) {
   return st.segments.reduce((n, s) => n + Math.max(0, Math.min(s.pos, s.end + 1) - s.start), 0);
 }
 
-module.exports = { downloadStream, streamDone, streamBytes, probe, AbortError };
+module.exports = { downloadStream, streamDone, streamBytes, probe, headersFor, AbortError };

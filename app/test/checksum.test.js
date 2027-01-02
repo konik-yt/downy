@@ -2,13 +2,11 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("fs");
 const path = require("path");
-const crypto = require("crypto");
 const { once } = require("events");
 const { ChecksumCheck, parseSha256 } = require("../src/main/checksum");
-const { randomBytes, tempDir } = require("./helpers");
+const { randomBytes, sha256, tempDir } = require("./helpers");
 
 const MB = 1024 * 1024;
-const sha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
 
 // A finished download of `body`, and a check that finds it by the id "a".
 function finished(t, body) {

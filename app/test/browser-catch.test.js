@@ -1,34 +1,15 @@
 // Catching every Chrome download: the probe fallbacks, draftFile's fallback link, importing a file
-// Chrome saved, the two server routes, and background.js run in a VM with a fake chrome object.
+// Chrome saved, and background.js run in a VM with a fake chrome object.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("fs");
-const os = require("os");
 const path = require("path");
-const http = require("http");
-const net = require("net");
 const vm = require("vm");
 const { once } = require("events");
 const { probe, downloadStream, streamDone } = require("../src/main/segmented");
-const { Manager } = require("../src/main/manager");
-const { tempDir, fileServer } = require("./helpers");
-
-// ------------------------------------------------------- A server with any answer
-
-// handler(req, res) answers each request. Every request lands in `log`.
-async function rawServer(t, handler) {
-  const log = [];
-  const server = http.createServer((req, res) => {
-    log.push({ url: req.url, method: req.method, headers: req.headers });
-    handler(req, res);
-  });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => new Promise((resolve) => {
-    server.closeAllConnections();
-    server.close(resolve);
-  }));
-  return { base: `http://127.0.0.1:${server.address().port}`, log };
-}
+const { playlistUrl } = require("../src/main/formats");
+const { tempDir, fileServer, rawServer } = require("./helpers");
+const { manager } = require("./manager-helpers");
 
 // Answers `status` to a Range request and serves `body` to a plain GET, like a server that rejects ranges.
 const rejectsRange = (status, body, headers = {}) => (req, res) => {
@@ -129,17 +110,6 @@ test("downloadStream saves a 0-byte file from a server that answers 416 to a Ran
 
 // ------------------------------------------------------- Manager
 
-function manager(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "downy-catch-"));
-  const values = { downloadDir: path.join(root, "Downy"), connections: 4, maxActive: 3, organize: true };
-  const m = new Manager({ dataDir: path.join(root, "data"), cache: {}, settings: { get: () => values } });
-  t.after(async () => {
-    await m.shutdown();
-    fs.rmSync(root, { recursive: true, force: true });
-  });
-  return { m, root, downloads: path.join(values.downloadDir, "Downloads") };
-}
-
 test("draftFile takes a text/html answer sent as an attachment", async (t) => {
   const { base } = await fileServer(t, {
     "/export": { body: Buffer.from("<html>report</html>"), type: "text/html; charset=utf-8", name: 'attachment; filename="report"' },
@@ -197,16 +167,15 @@ test("draftFile tries fallbackUrl with fallbackCookies when the final link fails
 });
 
 test("draftFile gives the first error when there is no usable fallback", async (t) => {
-  const { base, log } = await fileServer(t, {});
+  const { base, log } = await fileServer(t, { "/gone": { body: Buffer.alloc(1) } }, { deny: () => true });
   const { m } = manager(t);
-  await assert.rejects(m.draftFile({ url: `${base}/gone` }), /404/);
-  await assert.rejects(m.draftFile({ url: `${base}/gone`, fallbackUrl: `${base}/gone` }), /404/);
-  await assert.rejects(m.draftFile({ url: `${base}/gone`, fallbackUrl: "ftp://x/y" }), /404/);
-  assert.equal(log.length, 3, "the same link and a non-http fallback are not tried");
-  // When the fallback fails too, its error is the answer.
-  await assert.rejects(m.draftFile({ url: `${base}/gone`, fallbackUrl: "not a link" }), /404/);
-  await assert.rejects(m.draftFile({ url: `${base}/gone`, fallbackUrl: `${base}/also-gone` }), /404/);
-  assert.equal(log.at(-1).path, "/also-gone");
+  await assert.rejects(m.draftFile({ url: `${base}/gone` }), /403/);
+  await assert.rejects(m.draftFile({ url: `${base}/gone`, fallbackUrl: `${base}/gone` }), /403/);
+  await assert.rejects(m.draftFile({ url: `${base}/gone`, fallbackUrl: "ftp://x/y" }), /403/);
+  await assert.rejects(m.draftFile({ url: `${base}/gone`, fallbackUrl: "not a link" }), /403/);
+  assert.equal(log.length, 4, "the same link and a fallback that is not http are not tried");
+  await assert.rejects(m.draftFile({ url: `${base}/gone`, fallbackUrl: `${base}/also-gone` }), /403/);
+  assert.equal(log.at(-1).path, "/also-gone", "it answers 404, and the first link's 403 is the error");
 });
 
 test("importFile moves Chrome's file into the Downloads folder and records a finished job", async (t) => {
@@ -294,137 +263,21 @@ test("importFile refuses bad paths, missing files, folders and system folders", 
   assert.equal(m.list().length, 0);
 });
 
-// ------------------------------------------------------- server.js routes
-
-const TOKEN = "t".repeat(32);
-const EXT = "chrome-extension://abcdefghijklmnop";
-
-async function freePort() {
-  const s = net.createServer();
-  await new Promise((resolve) => s.listen(0, "127.0.0.1", resolve));
-  const { port } = s.address();
-  await new Promise((resolve) => s.close(resolve));
-  return port;
-}
-
-function post(port, apiPath, body) {
-  return new Promise((resolve, reject) => {
-    const req = http.request({
-      host: "127.0.0.1", port, method: "POST", path: apiPath, agent: false,
-      headers: { Host: `127.0.0.1:${port}`, Origin: EXT, "X-Downy-Token": TOKEN, "Content-Type": "application/json" },
-    }, (res) => {
-      const chunks = [];
-      res.on("data", (d) => chunks.push(d));
-      res.on("end", () => resolve({ status: res.statusCode, json: JSON.parse(Buffer.concat(chunks).toString("utf8") || "null") }));
-    });
-    req.on("error", reject);
-    req.end(JSON.stringify(body));
-  });
-}
-
-let serverModule;
-test.before(async () => {
-  process.env.DOWNY_PORT = String(await freePort());
-  serverModule = require("../src/main/server");
-});
-
-async function startServer(t, { showOnStart = true, importFails = false } = {}) {
-  const calls = [];
-  const deps = {
-    token: TOKEN,
-    extensionVersion: "1.0.0",
-    settings: { get: () => ({ confirm: false, showOnStart, warnDuplicates: false, downloadDir: "D:\\Downy" }) },
-    tools: { status: () => ({}) },
-    cache: {},
-    manager: {
-      list: () => [],
-      addFile: async (spec) => (calls.push(["addFile", spec]), { id: "file" }),
-      importFile: async (spec) => {
-        calls.push(["importFile", spec]);
-        if (importFails) throw new Error("The downloaded file is no longer on disk");
-        return { id: "imported", status: "done" };
-      },
-    },
-    prompts: {},
-    actions: { show: (id) => calls.push(["show", id]), extensionSeen: () => {} },
-  };
-  const running = await serverModule.startServer(deps);
-  t.after(() => new Promise((resolve) => {
-    running.closeAllConnections();
-    running.close(resolve);
-  }));
-  return { port: serverModule.PORT, calls };
-}
-
-test("/api/file passes fallbackUrl, fallbackCookies and acceptLanguage on as text", async (t) => {
-  const { port, calls } = await startServer(t);
-  const res = await post(port, "/api/file", {
-    url: "https://cdn.example/f.zip", filename: "f.zip", cookies: "a=1", userAgent: "UA", mime: "application/zip",
-    fallbackUrl: "https://site.example/get?id=1", fallbackCookies: "b=2", acceptLanguage: "en-US,en",
-  });
-  assert.equal(res.status, 200);
-  assert.deepEqual(res.json, { id: "file" });
-  assert.deepEqual(calls.find((c) => c[0] === "addFile")[1], {
-    url: "https://cdn.example/f.zip", filename: "f.zip", referrer: "", cookies: "a=1", userAgent: "UA", mime: "application/zip",
-    fallbackUrl: "https://site.example/get?id=1", fallbackCookies: "b=2", acceptLanguage: "en-US,en",
-  });
-  assert.deepEqual(calls.find((c) => c[0] === "show"), ["show", "file"]);
-});
-
-test("/api/file leaves the optional fields out when the extension sends none", async (t) => {
-  const { port, calls } = await startServer(t);
-  await post(port, "/api/file", { url: "https://x.example/a.bin", fallbackUrl: "", acceptLanguage: "" });
-  const spec = calls.find((c) => c[0] === "addFile")[1];
-  assert.deepEqual(Object.keys(spec).sort(), ["cookies", "filename", "mime", "referrer", "url", "userAgent"]);
-});
-
-test("/api/import hands the file to the manager and shows it", async (t) => {
-  const { port, calls } = await startServer(t);
-  const res = await post(port, "/api/import", { filepath: "C:\\Users\\me\\Downloads\\a.png", url: "blob:x", filename: 7, mime: "image/png" });
-  assert.equal(res.status, 200);
-  assert.deepEqual(res.json, { id: "imported", status: "done" });
-  assert.deepEqual(calls, [
-    ["importFile", { filepath: "C:\\Users\\me\\Downloads\\a.png", url: "blob:x", filename: "7", mime: "image/png" }],
-    ["show", "imported"],
-  ]);
-});
-
-test("/api/import fills missing fields with empty text, and does not show the window when asked not to", async (t) => {
-  const { port, calls } = await startServer(t, { showOnStart: false });
-  await post(port, "/api/import", {});
-  assert.deepEqual(calls, [["importFile", { filepath: "", url: "", filename: "", mime: "" }]]);
-});
-
-test("/api/import answers an error when the manager refuses the file", async (t) => {
-  const { port, calls } = await startServer(t, { importFails: true });
-  const res = await post(port, "/api/import", { filepath: "C:\\gone.bin" });
-  assert.equal(res.status, 400);
-  assert.match(res.json.error, /no longer on disk/);
-  assert.equal(calls.some((c) => c[0] === "show"), false);
-});
-
 // ------------------------------------------------------- extension/background.js
 
 const SOURCE = fs.readFileSync(path.join(__dirname, "..", "..", "extension", "background.js"), "utf8");
 const BASE = /const BASE = "([^"]+)"/.exec(SOURCE)[1];
 
-test("background.js has no size cutoff and watches download changes", () => {
-  assert.doesNotMatch(SOURCE, /\bSMALL\b/);
-  assert.doesNotMatch(SOURCE, /totalBytes/);
-  assert.doesNotMatch(SOURCE, /1024 \* 1024/);
-  assert.match(SOURCE, /chrome\.downloads\.onChanged\.addListener/);
-  assert.match(SOURCE, /chrome\.storage\.onChanged\.addListener/);
-});
-
 // Runs background.js with a fake chrome. `downy(path, body)` answers each call to the app:
 // return data for a 200, { status, error } for an error, or "offline" to fail the fetch.
 // `log` lists every chrome.downloads call and every request to Downy, in order.
-function loadExtension({ downy = () => ({ ok: true }), session = true, stores = [{ id: "0" }], settings = {}, items = {} } = {}) {
+function loadExtension({ downy = () => ({ ok: true }), bundled = null, stores = [{ id: "0" }], settings = {}, items = {} } = {}) {
   const log = [];
   const listeners = {};
   const on = (name) => ({ addListener: (fn) => (listeners[name] = fn) });
   const local = { ...settings };
   let localReads = 0;
+  let reloads = 0;
   const sessionData = {};
   const cookieQueries = [];
 
@@ -442,7 +295,7 @@ function loadExtension({ downy = () => ({ ok: true }), session = true, stores = 
       id: "downy-ext",
       getManifest: () => ({ version: "9.9.9" }),
       getURL: (p) => `chrome-extension://downy-ext/${p}`,
-      reload: () => {},
+      reload: () => reloads++,
       onMessage: on("message"),
       onInstalled: on("installed"),
       onStartup: on("startup"),
@@ -451,16 +304,17 @@ function loadExtension({ downy = () => ({ ok: true }), session = true, stores = 
       local: {
         get: async (key) => (localReads++, key in local ? { [key]: local[key] } : {}),
         set: async (obj) => Object.assign(local, obj),
+        remove: async (key) => delete local[key],
       },
-      session: session ? {
+      session: {
         get: async (key) => (key in sessionData ? { [key]: sessionData[key] } : {}),
         set: async (obj) => Object.assign(sessionData, obj),
         remove: async (key) => delete sessionData[key],
-      } : undefined,
+      },
       onChanged: on("storage"),
     },
     cookies: {
-      getAll: async (q) => (cookieQueries.push(q), [{ name: "c", value: new URL(q.url).pathname }]),
+      getAll: async (q) => (cookieQueries.push(q), [{ name: "c", value: q.url ? new URL(q.url).pathname : q.domain }]),
       getAllCookieStores: async () => stores,
     },
     downloads,
@@ -478,7 +332,7 @@ function loadExtension({ downy = () => ({ ok: true }), session = true, stores = 
     return {
       status: failed ? answer.status : 200,
       ok: !failed,
-      headers: { get: () => null },
+      headers: { get: () => bundled },
       json: async () => (failed ? { error: answer.error } : answer),
     };
   };
@@ -488,6 +342,9 @@ function loadExtension({ downy = () => ({ ok: true }), session = true, stores = 
   return {
     ctx: context, log, listeners, sessionData, cookieQueries, items,
     localReads: () => localReads,
+    reloads: () => reloads,
+    // Sends a message the way a content script in `tab` does, or the popup without one.
+    message: (msg, tab) => new Promise((resolve) => listeners.message(msg, { tab }, resolve)),
     downyCalls: () => log.filter((e) => e[0] === "downy"),
   };
 }
@@ -501,6 +358,7 @@ const inProgress = (id) => ({ [id]: { id, state: "in_progress" } });
 // Objects made inside the VM have its own prototypes, which deepStrictEqual tells apart.
 const plain = (x) => JSON.parse(JSON.stringify(x));
 const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+const flush = async () => { for (let i = 0; i < 20; i++) await new Promise(setImmediate); };
 
 test("an http download is paused before Downy hears of it, then handed over and erased", async () => {
   const ext = loadExtension({ items: inProgress(7) });
@@ -643,6 +501,50 @@ test("an incognito download without access to the incognito store sends no cooki
   assert.equal(body.fallbackCookies, "");
 });
 
+test("videos and links on an incognito tab use the incognito cookie store, or no cookies without access to it", async () => {
+  const url = "https://player.vimeo.com/video/1";
+  for (const [stores, storeIds] of [[[{ id: "0" }, { id: "1" }], ["1", "1", "1"]], [[{ id: "0" }], []]]) {
+    const ext = loadExtension({ stores });
+    ext.ctx.chrome.tabs.get = async () => ({ url, incognito: true });
+    ext.ctx.chrome.scripting.executeScript = async () => [{ result: [{ url: "https://site.example/a.zip", text: "" }] }];
+    await ext.message({ type: "formats", url }, { incognito: true });
+    await ext.message({ type: "grab", tabId: 1 });
+    assert.deepEqual(ext.cookieQueries.map((q) => q.storeId), storeIds);
+    const [formats, grab] = ext.downyCalls().map((c) => c[2]);
+    assert.equal(formats.cookies.length > 0, storeIds.length > 0);
+    assert.deepEqual(grab.cookies, storeIds.length ? { "https://site.example": "c=/" } : {});
+  }
+
+  const normal = loadExtension({ stores: [{ id: "0" }, { id: "1" }] });
+  await normal.message({ type: "formats", url }, { incognito: false });
+  assert.equal(JSON.stringify(normal.cookieQueries), JSON.stringify([{ url }, { domain: "vimeo.com" }]));
+});
+
+test("the extension reloads for a new version, but not over work that began while it was getting ready", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const ext = loadExtension({ bundled: "10.0.0", items: inProgress(7) });
+  await ext.message({ type: "status" });
+
+  let release;
+  const { local } = ext.ctx.chrome.storage;
+  const { set } = local;
+  local.set = async (obj) => {
+    local.set = set;
+    ext.ctx.chrome.downloads.search = () => new Promise((resolve) => (release = () => resolve([ext.items[7]])));
+    ext.listeners.determining(item(), () => {});
+    return set(obj);
+  };
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.equal(ext.reloads(), 0, "a download is being handed over");
+
+  release();
+  await flush();
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.equal(ext.reloads(), 1);
+});
+
 test("an interrupted download stops being watched, and a finished unwatched one is not imported", async () => {
   const ext = loadExtension({ downy: (p) => (p === "/api/file" ? { status: 400, error: "no" } : { ok: true }), items: inProgress(7) });
   await ext.ctx.takeOver(item());
@@ -666,17 +568,6 @@ test("when Downy refuses the import the file stays in Chrome's list", async () =
   assert.ok(ext.downyCalls().some((c) => c[1] === "/api/import"));
   assert.ok(!ext.log.some((e) => e[0] === "erase"));
   assert.deepEqual(plain(ext.sessionData), {}, "it is not imported twice");
-});
-
-test("without session storage the watched list lives in memory", async () => {
-  const ext = loadExtension({ session: false });
-  await ext.ctx.takeOver(item({ id: 5, url: "data:,x", finalUrl: "data:,x", filename: "x.txt", mime: "" }));
-  ext.items[5] = { id: 5, state: "complete", filename: "C:\\d\\x.txt", url: "data:,x", mime: "" };
-  await ext.ctx.handOver(5);
-  const imp = ext.downyCalls().find((c) => c[1] === "/api/import")[2];
-  assert.deepEqual(imp, { filepath: "C:\\d\\x.txt", url: "data:", filename: "x.txt", mime: "" });
-  await ext.ctx.handOver(5);
-  assert.equal(ext.downyCalls().filter((c) => c[1] === "/api/import").length, 1);
 });
 
 test("handOver prefers Chrome's final filename over the initial suggested name", async () => {
@@ -730,4 +621,178 @@ test("takeOver resumes Chrome when an unexpected error happens after pausing", a
   ext.ctx.chrome.downloads.search = async () => { throw new Error("boom"); };
   await assert.rejects(ext.ctx.takeOver(item()), /boom/);
   assert.deepEqual(ext.log.filter((e) => e[0] === "pause" || e[0] === "resume"), [["pause", 7], ["resume", 7]]);
+});
+
+// ------------------------------------------------------- extension/overlay.js, content.js and popup.js
+
+// The few parts of the DOM those scripts use.
+class FakeElement {
+  constructor() {
+    this.children = [];
+    this.parentElement = null;
+    this.style = {};
+    this.className = "";
+    this.text = "";
+    this.on = {};
+    const classes = new Set();
+    this.classList = {
+      add: (c) => classes.add(c),
+      remove: (c) => classes.delete(c),
+      contains: (c) => classes.has(c),
+      toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)),
+    };
+  }
+  get isConnected() { return !!this.parentElement; }
+  get textContent() { return this.text + this.children.map((c) => c.textContent).join(""); }
+  set textContent(v) { this.text = v; this.children = []; }
+  attachShadow() { return new FakeElement(); }
+  setAttribute() {}
+  addEventListener(name, fn) { this.on[name] = fn; }
+  append(...els) { for (const e of els) { e.remove(); e.parentElement = this; this.children.push(e); } }
+  replaceChildren(...els) { this.children = []; this.append(...els); }
+  remove() {
+    if (this.parentElement) this.parentElement.children = this.parentElement.children.filter((c) => c !== this);
+    this.parentElement = null;
+  }
+}
+
+const readExtension = (name) => fs.readFileSync(path.join(__dirname, "..", "..", "extension", name), "utf8");
+
+// A YouTube watch page with the button on its player. answer(msg) is what the service worker replies.
+function watchPage(t, answer) {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const sent = [];
+  const page = { player: new FakeElement(), sent };
+  const document = {
+    createElement: () => new FakeElement(),
+    createElementNS: () => new FakeElement(),
+    addEventListener() {},
+    querySelector: () => page.player,
+  };
+  const context = vm.createContext({
+    document, URL, console, setTimeout, clearTimeout, setInterval,
+    location: { href: "https://www.youtube.com/watch?v=one" },
+    MutationObserver: class { observe() {} disconnect() {} },
+    chrome: { runtime: { sendMessage: async (msg) => {
+      sent.push(msg);
+      return answer(msg);
+    } } },
+  });
+  vm.runInContext(readExtension("overlay.js"), context);
+  // content.js keeps its overlay to itself, so the class hands it out.
+  const { Overlay } = context.__downy;
+  context.__downy = { Overlay: class extends Overlay { constructor() { super(); page.overlay = this; } } };
+  vm.runInContext(readExtension("content.js"), context);
+  page.goTo = (url, player) => {
+    context.location.href = url;
+    page.player = player;
+    t.mock.timers.tick(1000);
+  };
+  page.pick = async (n) => {
+    page.overlay.main.on.click();
+    await flush();
+    page.overlay.menu.children.filter((c) => c.on.click)[n].on.click();
+    await flush();
+  };
+  return page;
+}
+const FORMATS = { ok: true, data: { title: "A video", options: [{ id: "v720", kind: "video", label: "720p" }] } };
+
+test("a click on the YouTube button after a failed read shows the error or the formats", async (t) => {
+  let formats = { ok: false, error: "yt-dlp failed" };
+  const { overlay } = watchPage(t, () => formats);
+  overlay.main.on.mouseenter();
+  await flush();
+  overlay.main.on.click();
+  await flush();
+  assert.equal(overlay.menu.textContent, "yt-dlp failed");
+
+  overlay.main.on.click(); // closes the menu
+  formats = FORMATS;
+  overlay.main.on.click();
+  await flush();
+  assert.match(overlay.menu.textContent, /720p/);
+});
+
+test("the message of a failed download doesn't reset the button of the next one", async (t) => {
+  let download = { ok: false, error: "no" };
+  const page = watchPage(t, (msg) => {
+    if (msg.type === "formats") return FORMATS;
+    if (msg.type === "download") return download;
+    return { ok: true, data: { downloads: [{ id: "d", status: "paused", progress: 0.4 }] } };
+  });
+  await page.pick(0);
+  assert.equal(page.overlay.text.textContent, "Download failed");
+  page.overlay.main.on.click(); // closes the error
+  download = { ok: true, data: { id: "d" } };
+  await page.pick(0);
+  assert.equal(page.overlay.text.textContent, "Paused at 40%");
+  // The first error is 4 seconds old now, while the answer to the last poll is still on its way.
+  for (let i = 0; i < 5; i++) {
+    t.mock.timers.tick(800);
+    assert.equal(page.overlay.text.textContent, "Paused at 40%");
+    await flush();
+  }
+});
+
+test("leaving a YouTube video stops following its download, even when the player is gone first", async (t) => {
+  const page = watchPage(t, (msg) => {
+    if (msg.type === "formats") return FORMATS;
+    if (msg.type === "download") return { ok: true, data: { id: "d" } };
+    return { ok: true, data: { downloads: [{ id: "d", status: "downloading", progress: 0.4 }] } };
+  });
+  await page.pick(0);
+  page.overlay.host.remove();
+  page.goTo("https://www.youtube.com/", null);
+  await flush();
+  const before = page.sent.length;
+  for (let i = 0; i < 5; i++) {
+    t.mock.timers.tick(800);
+    await flush();
+  }
+  assert.equal(page.sent.length, before);
+});
+
+// Opens the popup on a tab and returns its elements by id.
+async function openPopup(t, { url = "https://site.example/", downloads = [] } = {}) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const byId = {};
+  for (const id of ["list", "status", "manager", "grab", "playlist", "catch"]) byId[id] = Object.assign(new FakeElement(), { hidden: true });
+  const context = vm.createContext({
+    URL, setTimeout,
+    document: { getElementById: (id) => byId[id], createElement: () => new FakeElement() },
+    chrome: {
+      runtime: { sendMessage: async () => ({ ok: true, data: { downloads } }) },
+      tabs: { query: async () => [{ id: 1, url }] },
+      storage: { local: { get: async () => ({}), set: async () => {} } },
+    },
+  });
+  vm.runInContext(readExtension("popup.js"), context);
+  await flush();
+  t.mock.timers.reset();
+  return byId;
+}
+
+test("the popup leaves out the size and speed it doesn't know", async (t) => {
+  const row = { title: "", status: "downloading", progress: 0, downloaded: 0, expected: 0, speed: 0 };
+  const MB = 1024 * 1024;
+  const { list } = await openPopup(t, { downloads: [
+    row,
+    { ...row, downloaded: 5 * MB, speed: MB },
+    { ...row, expected: 10 * MB },
+    { ...row, progress: 0.5, downloaded: 5 * MB, expected: 10 * MB, speed: MB },
+  ] });
+  assert.deepEqual(list.children.map((li) => li.textContent), ["0 B", "5.0 MB  1.0 MB/s", "0%  0 B of 10.0 MB", "50%  5.0 MB of 10.0 MB  1.0 MB/s"]);
+});
+
+test("the popup offers a playlist for the links Downy accepts as one", async (t) => {
+  for (const url of [
+    "https://www.youtube.com/watch?v=abc&list=PL1", "https://youtu.be/abc?list=PL1", "https://www.youtube-nocookie.com/embed/abc?list=PL1",
+    "https://www.youtube.com/@name/shorts", "https://www.youtube.com/channel/UC1", "https://www.youtube.com/@name?list=",
+    "https://www.youtube.com/watch?v=abc&list=", "https://www.youtube.com/watch?v=abc&list=a%20b", "https://www.youtube.com/@na$me",
+    "https://youtu.be/@name", "https://www.youtube.com/watch?v=abc", "https://notyoutube.com/watch?list=PL1",
+  ]) {
+    const { playlist } = await openPopup(t, { url });
+    assert.equal(!playlist.hidden, !!playlistUrl(url), url);
+  }
 });

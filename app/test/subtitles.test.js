@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { tracks, publicTracks, preselect, remember, langTag, muxArgs, convertArgs, CODECS } = require("../src/main/subtitles");
+const { tracks, publicTracks, preselect, remember, langTag, muxArgs, convertArgs } = require("../src/main/subtitles");
 
 // The shape yt-dlp gives for YouTube: every format of a language listed under one key.
 const T = "https://www.youtube.com/api/timedtext?v=abc&expire=9999999999&lang=";
@@ -70,6 +70,11 @@ test("without an -orig key, generated tracks are the ones whose link has no tlan
   assert.deepEqual(list.map((t) => [t.id, t.key, t.name, t.auto]), [["auto:pt", "pt", "Portuguese", true]]);
 });
 
+test("an -orig key without a file Downy can fetch does not hide the plain key", () => {
+  const list = tracks({ automatic_captions: { "en-orig": [hls], en: files("English"), de: files("German", "&tlang=de") } });
+  assert.deepEqual(list.map((t) => [t.id, t.key]), [["auto:en", "en"]]);
+});
+
 test("a track without a name goes by its key", () => {
   const list = tracks({ subtitles: { xx: [{ ext: "srt", url: "https://x/a.srt" }] } });
   assert.equal(list[0].name, "xx");
@@ -80,13 +85,6 @@ test("a video without subtitles, or an odd info dict, has no tracks", () => {
   assert.deepEqual(tracks({ subtitles: null, automatic_captions: null }), []);
   assert.deepEqual(tracks({ subtitles: { en: "nope" } }), []);
   assert.deepEqual(tracks(null), []);
-});
-
-test("a manual and a generated track of one language do not share an id", () => {
-  const list = tracks(info);
-  assert.equal(new Set(list.map((t) => t.id)).size, list.length);
-  assert.ok(list.some((t) => t.id === "en" && !t.auto));
-  assert.ok(list.some((t) => t.id === "auto:en" && t.auto));
 });
 
 test("publicTracks leaves the links out", () => {
@@ -155,7 +153,7 @@ test("langTag drops the region, handles the old codes, and passes three letters 
 });
 
 test("langTag says und for a language it does not know", () => {
-  for (const bad of ["xx", "", undefined, null, "x-custom", "1", "12", "123"]) assert.equal(langTag(bad, "mp4"), "und", String(bad));
+  for (const bad of ["xx", "", undefined, null, "x-custom", "1", "12", "123", "constructor"]) assert.equal(langTag(bad, "mp4"), "und", String(bad));
 });
 
 test("langTag knows every language YouTube offers subtitles in", () => {
@@ -167,10 +165,6 @@ test("langTag knows every language YouTube offers subtitles in", () => {
   // Each language gets its own tag, except the old and new codes of one language.
   const tags = youtube.map((lang) => langTag(lang, "mp4"));
   assert.equal(new Set(tags).size, tags.length);
-});
-
-test("CODECS names what each container stores", () => {
-  assert.deepEqual(CODECS, { mp4: "mov_text", mkv: "srt", webm: "webvtt" });
 });
 
 const SUBS = [

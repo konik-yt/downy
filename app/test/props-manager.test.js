@@ -2,32 +2,9 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("fs");
-const os = require("os");
 const path = require("path");
 const fc = require("fast-check");
-const { Manager } = require("../src/main/manager");
-
-// A Manager on a fresh folder with downloads.json holding `saved` (a string is written as is).
-async function withManager(saved, fn, settings = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "downy-props-"));
-  const dataDir = path.join(root, "data");
-  fs.mkdirSync(dataDir);
-  if (saved !== undefined) fs.writeFileSync(path.join(dataDir, "downloads.json"), typeof saved === "string" ? saved : JSON.stringify(saved));
-  const values = { downloadDir: path.join(root, "Downy"), connections: 4, maxActive: 3, organize: true, ...settings };
-  const m = new Manager({ dataDir, cache: {}, settings: { get: () => values } });
-  try {
-    return await fn(m, dataDir);
-  } finally {
-    await m.shutdown();
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-}
-
-const row = (id, extra = {}) => ({
-  id, title: `${id}.bin`, filename: `${id}.bin`, kind: "file", source: "web", ext: "bin", status: "queued", mode: "segmented",
-  streams: [{ role: "file", url: `https://example.com/${id}.bin`, headers: {}, size: 0, path: "", segments: null }],
-  downloaded: 0, expected: 0, created: 1000, ...extra,
-});
+const { withManager, row } = require("./manager-helpers");
 
 // 408819c: a broken downloads list stopped Downy from starting.
 test("Downy starts on any saved list, however broken, and can list and save it", async () => {
@@ -35,9 +12,9 @@ test("Downy starts on any saved list, however broken, and can list and save it",
     fc.anything(),
     fc.record({ id: fc.oneof(fc.string(), fc.integer()), status: fc.constantFrom("queued", "downloading", "paused", "done", "error", "scheduled", "nonsense"), streams: fc.anything(), created: fc.anything(), order: fc.anything() }, { requiredKeys: [] }),
   );
-  const saved = fc.oneof(fc.array(junkRow, { maxLength: 6 }), fc.jsonValue(), fc.string({ maxLength: 40 }).map((s) => `raw:${s}`));
+  const saved = fc.oneof(fc.array(junkRow, { maxLength: 6 }), fc.jsonValue(), fc.string({ maxLength: 40 }));
   await fc.assert(fc.asyncProperty(saved, async (s) => {
-    await withManager(typeof s === "string" && s.startsWith("raw:") ? s.slice(4) : s, (m) => {
+    await withManager(s, (m) => {
       const list = m.list();
       assert.ok(Array.isArray(list));
       m.save();
@@ -91,15 +68,15 @@ test("move, moveToTop and pause keep the waiting line in the order a plain list 
   await fc.assert(fc.asyncProperty(fc.array(jobArb, { minLength: n, maxLength: n }), fc.array(op, { maxLength: 12 }), async (jobs, ops) => {
     const saved = jobs.map((j, k) => row(ids[k], { status: j.status, created: j.created, ...(j.order === null ? {} : { order: j.order }) }));
     await withManager(saved, (m) => {
-      const key = (j) => [j.order ?? j.created, j.created];
-      const expected = ids.filter((_, k) => jobs[k].status === "queued")
-        .sort((a, b) => {
-          const [x, y] = [key(jobs[ids.indexOf(a)]), key(jobs[ids.indexOf(b)])];
-          return x[0] - y[0] || x[1] - y[1];
-        });
+      const key = (x) => {
+        const { order, created } = jobs[ids.indexOf(x)];
+        return [order ?? created, created];
+      };
+      const waiting = ids.filter((_, k) => jobs[k].status === "queued");
       // Files with the same order and created time have no defined place, so the model starts from Downy's line.
       let line = m.queue().map((j) => j.id);
-      assert.deepEqual([...line].sort(), [...expected].sort());
+      assert.deepEqual([...line].sort(), waiting);
+      assert.deepEqual(line.map(key), waiting.map(key).sort((x, y) => x[0] - y[0] || x[1] - y[1]), "the line starts in saved order");
       const outside = () => [...m.jobs.values()].filter((j) => j.status !== "queued").map((j) => [j.id, j.order]).sort();
       const orders = () => [...m.jobs.values()].map((j) => j.order).sort((a, b) => a - b);
       const allOrders = orders();

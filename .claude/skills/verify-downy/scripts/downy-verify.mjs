@@ -43,12 +43,17 @@ const CURRENT = path.join(VERIFY, "current");
 
 let argv = process.argv.slice(2);
 let cmd = argv[0];
+// Both take the flag out of argv, so what is left are the positional arguments.
+const has = (name) => {
+  const i = argv.indexOf(name);
+  if (i >= 0) argv.splice(i, 1);
+  return i >= 0;
+};
 const flag = (name) => {
   const i = argv.indexOf(name);
   if (i < 0) return undefined;
-  const v = argv[i + 1];
-  argv.splice(i, v === undefined || v.startsWith("--") ? 1 : 2);
-  return v === undefined || v.startsWith("--") ? true : v;
+  if (i + 1 === argv.length) throw new Error(`${name} needs a value`);
+  return argv.splice(i, 2)[1];
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -319,7 +324,7 @@ async function click(run, sel, kind, text) {
 // Presses the left button on the centre of the element, moves the mouse by dx and dy in steps
 // with real mouse events, and lets go, like a user dragging a handle. With mid, a screenshot named
 // mid is taken while the button is still down, to catch what shows only during a drag.
-async function drag(run, sel, kind, { dx, dy = 0, steps = 12, mid } = {}) {
+async function drag(run, sel, kind, { dx, dy, steps, mid }) {
   let file = null;
   await withPage(run, kind, async (c) => {
     const box = await aim(c, sel, `document.querySelector(${JSON.stringify(sel)})`, async () => {
@@ -384,9 +389,11 @@ async function key(run, name, kind) {
   if (!k || !parts.every((m) => MODIFIERS[m])) throw new Error(`unknown key ${name}. Known: ${Object.keys(KEYS).join(", ")} or a letter, after ${Object.keys(MODIFIERS).join("+, ")}+`);
   const modifiers = parts.reduce((n, m) => n | MODIFIERS[m], 0);
   const closes = kind !== "main" && CLOSING_KEYS.includes(last);
+  // Ctrl+A is a shortcut, not a typed "a".
+  const text = last.length === 1 && modifiers & (MODIFIERS.Ctrl | MODIFIERS.Alt) ? undefined : k.text;
   await withPage(run, kind, async (c) => {
     const press = async () => {
-      await c.send("Input.dispatchKeyEvent", { type: "keyDown", ...k, modifiers });
+      await c.send("Input.dispatchKeyEvent", { type: "keyDown", ...k, text, modifiers });
       if (closes && c.closed()) return; // the key closed it on the way down, and mayClose finds a crash
       await c.send("Input.dispatchKeyEvent", { type: "keyUp", key: k.key, code: k.code, windowsVirtualKeyCode: k.windowsVirtualKeyCode, modifiers });
     };
@@ -540,13 +547,15 @@ async function serve(dir) {
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const port = server.address().port;
   fs.writeFileSync(path.join(dir, "evidence", "served.json"), JSON.stringify({ base: `http://127.0.0.1:${port}`, files: manifest }, null, 2));
-  fs.writeFileSync(path.join(dir, "server.port"), String(port));
+  const portFile = path.join(dir, "server.port");
+  fs.writeFileSync(portFile + ".tmp", String(port));
+  fs.renameSync(portFile + ".tmp", portFile); // launch reads it as soon as it exists
 }
 
 // ------------------------------------------------------------------ launch / doctor / cleanup
 
 async function launch() {
-  const fresh = !!flag("--fresh");
+  const fresh = has("--fresh");
   const history = flag("--history");
   const id = new Date().toISOString().replace(/[:.]/g, "-").replace("T", "_").slice(0, 19);
   const dir = path.join(VERIFY, `run-${id}`);
@@ -565,7 +574,7 @@ async function launch() {
     }, null, 2));
   }
 
-  if (typeof history === "string") fs.copyFileSync(path.resolve(history), path.join(data, "downloads.json"));
+  if (history) fs.copyFileSync(path.resolve(history), path.join(data, "downloads.json"));
 
   // The file server outlives this command, so it runs as its own detached process.
   const srv = spawn(process.execPath, [fileURLToPath(import.meta.url), "__serve", dir], { detached: true, stdio: "ignore", windowsHide: true });
@@ -872,13 +881,13 @@ async function main() {
     case "click": {
       const run = readRun();
       const text = flag("--text");
-      await click(run, argv[1], kind, typeof text === "string" ? text : undefined);
-      log(run, `click ${kind} ${argv[1]}${typeof text === "string" ? ` "${text}"` : ""}`);
+      await click(run, argv[1], kind, text);
+      log(run, `click ${kind} ${argv[1]}${text === undefined ? "" : ` "${text}"`}`);
       return console.log(`clicked ${argv[1]}`);
     }
     case "type": {
       const run = readRun();
-      const replace = !!flag("--replace");
+      const replace = has("--replace");
       await click(run, argv[1], kind);
       await withPage(run, kind, async (c) => {
         if (replace) {
@@ -894,12 +903,14 @@ async function main() {
     }
     case "drag": {
       const run = readRun();
-      const dy = Number(flag("--dy") || 0);
-      const steps = Number(flag("--steps") || 12);
+      const dy = Number(flag("--dy") ?? 0);
+      const steps = Number(flag("--steps") ?? 12);
       const mid = flag("--shot");
       const dx = Number(argv[2]);
-      if (!argv[1] || !Number.isFinite(dx)) throw new Error("usage: drag <css> <dx> [--dy n] [--steps n] [--shot name]");
-      const file = await drag(run, argv[1], kind, { dx, dy, steps, mid: typeof mid === "string" ? mid : undefined });
+      if (!argv[1] || !Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isInteger(steps) || steps < 1) {
+        throw new Error("usage: drag <css> <dx> [--dy n] [--steps n] [--shot name], with at least 1 step");
+      }
+      const file = await drag(run, argv[1], kind, { dx, dy, steps, mid });
       log(run, `drag ${kind} ${argv[1]} by ${dx},${dy}${file ? ` shot ${file}` : ""}`);
       return console.log(`dragged ${argv[1]} by ${dx},${dy}${file ? `\n${file}` : ""}`);
     }

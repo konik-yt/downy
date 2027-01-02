@@ -1,8 +1,10 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("fs");
+const path = require("path");
 const {
-  isYoutubeUrl, isHttpUrl, isSingleVideo, playlistUrl, parseListing, pickOption, QUALITIES, publicQualities,
-  humanSize, buildOptions, publicOptions, cookieFile, storyboard, InfoCache,
+  isYoutubeUrl, isHttpUrl, singleVideoId, isSingleVideo, playlistUrl, parseListing, pickOption, QUALITIES, publicQualities,
+  humanSize, buildOptions, publicOptions, cookieFile, storyboard, InfoCache, TTL,
 } = require("../src/main/formats");
 const { tempDir } = require("./helpers");
 
@@ -99,6 +101,22 @@ test("buildOptions falls back to the combined stream when there is no separate a
   assert.deepEqual(options[0].streams.map((s) => s.role), ["combined"]);
 });
 
+test("buildOptions offers every height of a video that has no sound at all", () => {
+  const v = (id, height) => ({ format_id: id, ext: "mp4", height, vcodec: "avc1", acodec: "none", protocol: "https", url: `https://v/${id}` });
+  const silent = buildOptions({ formats: [v("a", 1080), v("b", 720)] });
+  assert.deepEqual(silent.map((o) => [o.id, o.streams.map((s) => s.formatId)]), [["v1080", ["a"]], ["v720", ["b"]]]);
+
+  // When some format has sound, a taller one without it is not offered in silence.
+  const mixed = buildOptions({ formats: [v("a", 1080), { ...v("c", 360), acodec: "mp4a" }] });
+  assert.deepEqual(mixed.map((o) => o.id), ["v360"]);
+});
+
+test("buildOptions offers no video for an audio page whose only pictures are storyboards", () => {
+  const audio = { format_id: "140", ext: "m4a", vcodec: "none", acodec: "mp4a.40.2", protocol: "https", url: "https://a/140" };
+  const board = { format_id: "sb0", ext: "mhtml", protocol: "mhtml" };
+  assert.deepEqual(buildOptions({ formats: [board, audio] }).map((o) => o.id), ["m4a", "mp3"]);
+});
+
 test("buildOptions lets yt-dlp choose when formats have no height", () => {
   const info = { formats: [{ format_id: "hls", ext: "mp4", vcodec: "avc1", acodec: "mp4a", protocol: "m3u8_native" }] };
   const [best] = buildOptions(info);
@@ -180,6 +198,80 @@ test("InfoCache keeps sourceAddress entries separate from the plain URL entry", 
   ]);
 });
 
+test("a page sent with an empty cookie list drops the cookies kept for it", async (t) => {
+  const cache = new InfoCache(tempDir(t));
+  const sent = [];
+  cache.extract = async (_url, cookies) => {
+    sent.push(cookies);
+    return { id: "x" };
+  };
+  const url = "https://a.example/v";
+  await cache.get(url, { cookies: [{ name: "sid", value: "secret", domain: "a.example" }] });
+  await cache.get(url, { fresh: true, cookies: [] }); // an incognito tab, or the user signed out
+  await cache.get(url, { fresh: true });
+  assert.deepEqual(sent.slice(1), [undefined, undefined]);
+});
+
+test("page cookies are forgotten after an hour, or a day after a download last used them", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const cache = new InfoCache(tempDir(t));
+  let sent;
+  cache.extract = async (_url, cookies) => {
+    sent = cookies;
+    return { formats: [] };
+  };
+  const cookies = [{ name: "sid", value: "secret", domain: "a.example" }];
+  const read = (url) => cache.get(url, { fresh: true }).then(() => sent);
+
+  await cache.get("https://a.example/hovered", { cookies });
+  assert.equal(sent, cookies);
+  t.mock.timers.tick(TTL);
+  assert.equal(cache.cookies.size, 0, "nothing is left in memory");
+  assert.equal(await read("https://a.example/hovered"), undefined);
+
+  const url = "https://a.example/downloaded";
+  await cache.get(url, { cookies });
+  await cache.get(url); // starting the download reads the formats again, without cookies
+  await cache.get(url, { cookies }); // and the user hovers over the video once more
+  t.mock.timers.tick(TTL * 5);
+  assert.equal(await read(url), cookies, "a long download can still refresh its links");
+  t.mock.timers.tick(TTL * 24);
+  assert.equal(cache.cookies.size, 0);
+});
+
+test("prune deletes cookie files a crash left behind, but not one a running yt-dlp may still read", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const dir = tempDir(t);
+  const cache = new InfoCache(dir);
+  const old = path.join(dir, "cookies-1-2-abc.txt");
+  const recent = path.join(dir, "cookies-1-3-def.txt");
+  const other = path.join(dir, "notes.txt");
+  for (const f of [old, recent, other]) fs.writeFileSync(f, "x");
+  const hourAgo = new Date(Date.now() - TTL);
+  for (const f of [old, other]) fs.utimesSync(f, hourAgo, hourAgo);
+
+  cache.prune(new Set());
+  assert.equal(fs.existsSync(old), false);
+  t.mock.timers.tick(2 * 60 * 1000); // yt-dlp's time limit
+  assert.equal(fs.existsSync(recent), true);
+  t.mock.timers.tick(2 * 60 * 1000);
+  for (let i = 0; i < 1000 && fs.existsSync(recent); i++) await new Promise(setImmediate);
+  assert.equal(fs.existsSync(recent), false, "gone without another start");
+  assert.equal(fs.existsSync(other), true);
+});
+
+test("reading a video again leaves the info file a running yt-dlp may be reading alone", async (t) => {
+  const cache = new InfoCache(tempDir(t));
+  let title = "first";
+  cache.extract = async () => ({ title });
+  const url = "https://a.example/v";
+  const { file } = await cache.get(url);
+  title = "second";
+  const again = await cache.get(url, { fresh: true });
+  assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).title, "first");
+  assert.equal(JSON.parse(fs.readFileSync(again.file, "utf8")).title, "second");
+});
+
 // ------------------------------------------------------------------ playlists
 
 const PL = "PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI";
@@ -226,6 +318,18 @@ test("playlistUrl names the playlist or the channel tab a link points at", () =>
     [undefined, null],
   ];
   for (const [url, want] of cases) assert.equal(playlistUrl(url), want, String(url));
+});
+
+test("singleVideoId reads the id from every kind of video link", () => {
+  const id = "dQw4w9WgXcQ";
+  for (const url of [
+    `https://youtu.be/${id}`, `https://youtu.be/watch?v=${id}`, `https://youtu.be/shorts/${id}`,
+    `https://www.youtube.com/embed/${id}?start=5`, `https://www.youtube-nocookie.com/embed/${id}`,
+  ]) assert.equal(singleVideoId(url), id, url);
+  for (const url of [
+    `https://youtu.be/playlist?list=${PL}`, `https://www.youtube.com/embed/videoseries?list=${PL}`,
+    "https://www.youtube.com/embed/live_stream?channel=UCYO_jab_esuFRV4b17AJtAw", "https://youtu.be/watch",
+  ]) assert.equal(singleVideoId(url), "", url);
 });
 
 test("isSingleVideo is true for one video and false for everything else", () => {

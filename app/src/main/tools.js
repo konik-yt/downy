@@ -7,19 +7,17 @@ const MISS_TTL = 60 * 1000; // a missing tool is looked for again after a minute
 
 function onPath(name) {
   // Only .exe on Windows: spawn without a shell cannot run .cmd or .bat files (EINVAL).
-  const exts = process.platform === "win32" ? [".exe"] : [""];
+  const file = process.platform === "win32" ? name + ".exe" : name;
   const seen = new Set();
   for (const dir of (process.env.PATH || "").split(path.delimiter)) {
     if (!dir) continue;
     const key = process.platform === "win32" ? dir.toLowerCase() : dir;
     if (seen.has(key)) continue;
     seen.add(key);
-    for (const ext of exts) {
-      const full = path.join(dir, name + ext);
-      try {
-        if (fs.statSync(full).isFile()) return full;
-      } catch {}
-    }
+    const full = path.join(dir, file);
+    try {
+      if (fs.statSync(full).isFile()) return full;
+    } catch {}
   }
   return null;
 }
@@ -84,9 +82,12 @@ function resetCache() {
 }
 
 function jsRuntimeArgs() {
-  // YouTube needs a JavaScript runtime to solve its player challenges. yt-dlp uses deno by default.
-  if (find("deno")) return [];
-  if (find("node")) return ["--js-runtimes", "node"];
+  // YouTube needs a JavaScript runtime to solve its player challenges.
+  // yt-dlp only searches PATH, which misses tools that winget installed, so it gets the full path.
+  for (const name of ["deno", "node"]) {
+    const bin = find(name);
+    if (bin) return ["--js-runtimes", `${name}:${bin}`];
+  }
   return [];
 }
 

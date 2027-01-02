@@ -17,7 +17,7 @@ function optionNames(options) {
 
 // The script holds every name itself, so pressing Tab never starts the CLI or the app.
 // It stays plain ASCII: Windows PowerShell 5.1 may read it back in the wrong encoding.
-function powershellScript() {
+function completionScript() {
   const table = [...COMMANDS].map(([name, { options, args = [] }]) => {
     const takesValue = options.filter((option) => option.parse);
     return `    ${psString(name)} = @{ Options = ${psList(optionNames(options))}; `
@@ -82,12 +82,6 @@ ${table.join("\n")}
     }
   }
 }`;
-}
-
-const SCRIPTS = { powershell: powershellScript };
-
-function completionScript(shell) {
-  return SCRIPTS[shell]();
 }
 
 module.exports = { completionScript };

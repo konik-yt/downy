@@ -40,7 +40,8 @@ test("the extension talks to the port the app listens on", () => {
 });
 
 test("pages load only local scripts and styles that exist", () => {
-  const pages = [[RENDERER, "index.html"], [RENDERER, "prompt.html"], [EXTENSION, "popup.html"]];
+  const pages = [RENDERER, EXTENSION].flatMap((dir) => fs.readdirSync(dir).filter((f) => f.endsWith(".html")).map((f) => [dir, f]));
+  assert.ok(pages.length >= 4, "index, prompt, countdown and popup");
   for (const [dir, name] of pages) {
     const html = read(dir, name);
     // The Content-Security-Policy allows no inline script.
@@ -50,6 +51,12 @@ test("pages load only local scripts and styles that exist", () => {
       assert.ok(fs.existsSync(path.join(dir, ref)), `${name} loads ${ref}, which is missing`);
     }
   }
+});
+
+test("a dialog closes even when a field in it holds a value the browser calls invalid", () => {
+  const forms = all(/<form([^>]*\bmethod="dialog"[^>]*)>/g, read(RENDERER, "index.html"));
+  assert.ok(forms.length);
+  for (const attrs of forms) assert.match(attrs, /\bnovalidate\b/);
 });
 
 test("every call in preload.js has a handler in the main process", () => {

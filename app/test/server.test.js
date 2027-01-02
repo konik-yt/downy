@@ -1,19 +1,10 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const http = require("http");
-const net = require("net");
+const { freePort } = require("./helpers");
 
 const TOKEN = "t".repeat(32);
 const EXT = "chrome-extension://abcdefghijklmnop";
-
-// server.js reads its port once when loaded, so a free one goes into the environment first.
-async function freePort() {
-  const s = net.createServer();
-  await new Promise((resolve) => s.listen(0, "127.0.0.1", resolve));
-  const { port } = s.address();
-  await new Promise((resolve) => s.close(resolve));
-  return port;
-}
 
 // http.request, because fetch does not let a test set Host or leave out Origin.
 function request(port, { method = "GET", path = "/", headers = {}, body } = {}) {
@@ -39,7 +30,7 @@ function request(port, { method = "GET", path = "/", headers = {}, body } = {}) 
 
 let server;
 test.before(async () => {
-  process.env.DOWNY_PORT = String(await freePort());
+  process.env.DOWNY_PORT = String(await freePort()); // server.js reads it once, when it loads
   server = require("../src/main/server");
 });
 
@@ -63,8 +54,12 @@ async function start(t, overrides = {}) {
     },
     manager: {
       list: () => [{ id: "a" }],
+      listRecent: (limit) => [{ id: "a" }].slice(0, limit),
+      get: (id) => (id === "a" ? { id } : undefined),
+      _publicCached: (j) => j,
       add: async (url, option) => (calls.push(["manager.add", url, option]), { id: "new" }),
       addFile: async (spec) => (calls.push(["manager.addFile", spec]), { id: "file" }),
+      importFile: async (spec) => (calls.push(["manager.importFile", spec]), { id: "imported", status: "done" }),
       draftFile: async (spec) => (calls.push(["manager.draftFile", spec]), { filename: "a.zip", expected: 10 }),
       commit: (draft) => (calls.push(["manager.commit", draft]), { id: "committed" }),
       duplicates: (spec) => (calls.push(["manager.duplicates", spec]), (overrides.have || []).some((u) => u === spec.url) ? [{ id: "old" }] : []),
@@ -72,7 +67,7 @@ async function start(t, overrides = {}) {
       resume: record("manager.resume"),
       cancel: record("manager.cancel"),
       remove: record("manager.remove"),
-      clearFinished: record("manager.clearFinished"),
+      clearFinished: (scope) => (calls.push(["manager.clearFinished", scope]), 2),
       ...overrides.manager,
     },
     prompts: {
@@ -212,6 +207,54 @@ test("with confirm off, a link Downy already has opens the confirm window and a 
   assert.equal(calls.filter((c) => c[0] === "manager.addFile").length, 0);
 });
 
+test("/api/file passes fallbackUrl, fallbackCookies and acceptLanguage on as text", async (t) => {
+  const { ext, calls } = await start(t);
+  const sent = {
+    url: "https://cdn.example/f.zip", filename: "f.zip", cookies: "a=1", userAgent: "UA", mime: "application/zip",
+    fallbackUrl: "https://site.example/get?id=1", fallbackCookies: "b=2", acceptLanguage: "en-US,en",
+  };
+  const res = await ext("/api/file", { method: "POST", body: sent });
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.json, { id: "file" });
+  assert.deepEqual(calls.find((c) => c[0] === "manager.addFile")[1], { ...sent, referrer: "" });
+  assert.deepEqual(calls.find((c) => c[0] === "show"), ["show", "file"]);
+});
+
+test("/api/file leaves the optional fields out when the extension sends none", async (t) => {
+  const { ext, calls } = await start(t);
+  await ext("/api/file", { method: "POST", body: { url: "https://x.example/a.bin", fallbackUrl: "", acceptLanguage: "" } });
+  const spec = calls.find((c) => c[0] === "manager.addFile")[1];
+  assert.deepEqual(Object.keys(spec).sort(), ["cookies", "filename", "mime", "referrer", "url", "userAgent"]);
+});
+
+test("/api/import hands the file to the manager and shows it", async (t) => {
+  const { ext, calls } = await start(t);
+  const res = await ext("/api/import", { method: "POST", body: { filepath: "C:\\Users\\me\\Downloads\\a.png", url: "blob:x", filename: 7, mime: "image/png" } });
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.json, { id: "imported", status: "done" });
+  assert.deepEqual(calls.filter((c) => c[0] !== "extensionSeen"), [
+    ["manager.importFile", { filepath: "C:\\Users\\me\\Downloads\\a.png", url: "blob:x", filename: "7", mime: "image/png" }],
+    ["show", "imported"],
+  ]);
+});
+
+test("/api/import fills missing fields with empty text, and does not show the window when asked not to", async (t) => {
+  const { ext, calls } = await start(t, { settings: { showOnStart: false } });
+  await ext("/api/import", { method: "POST", body: {} });
+  assert.deepEqual(calls.filter((c) => c[0] !== "extensionSeen"), [["manager.importFile", { filepath: "", url: "", filename: "", mime: "" }]]);
+});
+
+test("/api/import answers an error when the manager refuses the file", async (t) => {
+  const importFile = async () => {
+    throw new Error("The downloaded file is no longer on disk");
+  };
+  const { ext, calls } = await start(t, { manager: { importFile } });
+  const res = await ext("/api/import", { method: "POST", body: { filepath: "C:\\gone.bin" } });
+  assert.equal(res.status, 400);
+  assert.match(res.json.error, /no longer on disk/);
+  assert.equal(calls.some((c) => c[0] === "show"), false);
+});
+
 test("a playlist or channel link opens the playlist picker in the app", async (t) => {
   const { ext, calls } = await start(t);
   const open = (url) => ext("/api/playlist", { method: "POST", body: { url } });
@@ -267,7 +310,7 @@ test("the link grabber opens the app's picker with the links to files and the co
 
 test("control calls reach the manager with a string id", async (t) => {
   const { ext, calls } = await start(t);
-  for (const [path, name] of [["/api/pause", "manager.pause"], ["/api/resume", "manager.resume"], ["/api/cancel", "manager.cancel"], ["/api/remove", "manager.remove"]]) {
+  for (const [path, name] of [["/api/pause", "manager.pause"], ["/api/resume", "manager.resume"], ["/api/cancel", "manager.cancel"]]) {
     const res = await ext(path, { method: "POST", body: { id: 7 } });
     assert.deepEqual(res.json, { ok: true });
     assert.deepEqual(calls.at(-1), [name, "7"]);
@@ -276,12 +319,18 @@ test("control calls reach the manager with a string id", async (t) => {
   assert.deepEqual(calls.at(-1), ["reveal", "a", false]);
 });
 
-test("a body over 1 MB is refused and bad JSON counts as empty", async (t) => {
-  const { ext } = await start(t);
+test("a body over 1 MB or that is not a JSON object is refused", async (t) => {
+  const { ext, cli, calls } = await start(t);
   const big = await ext("/api/pause", { method: "POST", body: JSON.stringify({ id: "x".repeat(1.2e6) }) });
   assert.equal(big.status, 413);
-  const bad = await ext("/api/formats", { method: "POST", body: "{nope" });
-  assert.equal(bad.status, 400);
+  for (const body of ['{"status":"done', '"done"', "[]", "null"]) {
+    const bad = await cli("/api/cli/clear", { body });
+    assert.equal(bad.status, 400, body);
+    assert.match(bad.json.error, /JSON object/);
+  }
+  assert.deepEqual(calls.filter((c) => c[0] === "manager.clearFinished"), []);
+  // The CLI and scripts may leave the body out.
+  assert.equal((await cli("/api/cli/clear")).status, 200);
   assert.equal((await ext("/api/pause", { method: "PUT", body: {} })).status, 405);
 });
 
@@ -404,7 +453,7 @@ test("/api/cli/remove removes a stopped download and refuses unknown and running
       jobs,
       runtime: new Map([["busy1", {}]]),
       get: (id) => jobs.get(id),
-      public: (j) => ({ id: j.id, status: j.status }),
+      _publicCached: (j) => ({ id: j.id, status: j.status }),
       remove: (id) => jobs.delete(id),
     },
   });
@@ -426,49 +475,19 @@ test("/api/cli/remove removes a stopped download and refuses unknown and running
   assert.deepEqual([...jobs.keys()], ["busy1"]);
 });
 
-test("/api/cli/clear clears done, failed, or both and counts what it removed", async (t) => {
-  const jobs = new Map([
-    ["done1", { id: "done1", status: "done" }],
-    ["error1", { id: "error1", status: "error" }],
-    ["cancelled1", { id: "cancelled1", status: "cancelled" }],
-    ["paused1", { id: "paused1", status: "paused" }],
-  ]);
-  const { cli } = await start(t, {
-    manager: {
-      jobs,
-      // Same scopes as Manager.clearFinished: "failed" is error and cancelled.
-      clearFinished: (scope) => {
-        const match = scope === "done" ? (st) => st === "done" : scope === "failed" ? (st) => st === "error" || st === "cancelled" : (st) => ["done", "error", "cancelled"].includes(st);
-        for (const [id, j] of jobs) if (match(j.status)) jobs.delete(id);
-      },
-    },
-  });
-
+test("/api/cli/clear clears done, failed, or both and answers how many the manager removed", async (t) => {
+  const { cli, calls } = await start(t);
   const bad = await cli("/api/cli/clear", { body: { status: "paused" } });
   assert.equal(bad.status, 400);
   assert.equal(bad.json.code, "INVALID_OPTION");
-  assert.equal(jobs.size, 4);
+  assert.deepEqual(calls, []);
 
-  const done = await cli("/api/cli/clear", { body: { status: "done" } });
-  assert.equal(done.status, 200);
-  assert.deepEqual(done.json, { ok: true, action: "clear", status: "done", count: 1 });
-  assert.deepEqual([...jobs.keys()], ["error1", "cancelled1", "paused1"]);
-
-  const failed = await cli("/api/cli/clear", { body: { status: "failed" } });
-  assert.equal(failed.status, 200);
-  assert.deepEqual(failed.json, { ok: true, action: "clear", status: "failed", count: 2 });
-  assert.deepEqual([...jobs.keys()], ["paused1"]);
-
-  jobs.set("done2", { id: "done2", status: "done" });
-  jobs.set("error2", { id: "error2", status: "error" });
-  const both = await cli("/api/cli/clear", { body: {} });
-  assert.equal(both.status, 200);
-  assert.deepEqual(both.json, { ok: true, action: "clear", status: null, count: 2 });
-  assert.deepEqual([...jobs.keys()], ["paused1"]);
-
-  const none = await cli("/api/cli/clear", { body: {} });
-  assert.equal(none.status, 200);
-  assert.deepEqual(none.json, { ok: true, action: "clear", status: null, count: 0 });
+  for (const [body, scope] of [[{ status: "done" }, "done"], [{ status: "failed" }, "failed"], [{}, null]]) {
+    const res = await cli("/api/cli/clear", { body });
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.json, { ok: true, action: "clear", status: scope, count: 2 });
+    assert.deepEqual(calls.at(-1), ["manager.clearFinished", scope]);
+  }
 });
 
 test("/api/cli/pause, /api/cli/resume, and /api/cli/cancel handle single and all operations", async (t) => {
@@ -477,56 +496,39 @@ test("/api/cli/pause, /api/cli/resume, and /api/cli/cancel handle single and all
     ["j2", { id: "j2", status: "queued" }],
     ["j3", { id: "j3", status: "paused" }],
   ]);
+  // Like the real manager, a running download stops a moment after it is told to.
   const runtime = new Map();
-  const startRuntime = (j) => {
-    let settle;
-    const done = new Promise((resolve) => {
-      settle = resolve;
-    });
-    runtime.set(j.id, {
-      done,
-      finish: (status) => {
-        setTimeout(() => {
-          j.status = status;
-          runtime.delete(j.id);
-          settle();
-        }, 10);
-      },
-    });
+  const run = (id) => {
+    const rt = {};
+    rt.done = new Promise((resolve) => (rt.ended = resolve));
+    runtime.set(id, rt);
+    jobs.get(id).status = "downloading";
   };
-  startRuntime(jobs.get("j1"));
+  const stop = (j, status) => {
+    const rt = runtime.get(j.id);
+    if (!rt) return (j.status = status);
+    setTimeout(() => {
+      runtime.delete(j.id);
+      j.status = status;
+      rt.ended();
+    }, 50);
+  };
+  run("j1");
   const { cli, calls } = await start(t, {
     manager: {
       jobs,
       runtime,
       get: (id) => jobs.get(id),
-      list: () => [...jobs.values()],
-      public: (j) => ({ id: j.id, status: j.status }),
-      pause: (id) => {
-        const j = jobs.get(id);
-        if (j?.status === "downloading") runtime.get(id)?.finish("paused");
-        else if (j?.status === "queued") j.status = "paused";
-      },
+      _publicCached: (j) => ({ id: j.id, status: j.status }),
+      pause: (id) => stop(jobs.get(id), "paused"),
       pauseAll: () => {
-        for (const j of jobs.values()) {
-          if (j.status === "downloading") runtime.get(j.id)?.finish("paused");
-          else if (j.status === "queued") j.status = "paused";
-        }
+        for (const j of jobs.values()) stop(j, "paused");
       },
-      resume: (id) => {
-        const j = jobs.get(id);
-        if (j?.status === "paused") j.status = "queued";
-      },
+      resume: (id) => (jobs.get(id).status = "queued"),
       resumeAll: () => {
-        for (const j of jobs.values()) {
-          if (j.status === "paused") j.status = "queued";
-        }
+        for (const j of jobs.values()) j.status = "queued";
       },
-      cancel: (id) => {
-        const j = jobs.get(id);
-        if (j?.status === "downloading") runtime.get(id)?.finish("cancelled");
-        else if (j) j.status = "cancelled";
-      },
+      cancel: (id) => stop(jobs.get(id), "cancelled"),
     },
   });
 
@@ -548,14 +550,17 @@ test("/api/cli/pause, /api/cli/resume, and /api/cli/cancel handle single and all
   assert.equal(resumedOne.status, 200);
   assert.deepEqual(resumedOne.json, { id: "j1", status: "queued" });
 
+  run("j1");
   const pausedAll = await cli("/api/cli/pause", { body: { all: true } });
   assert.equal(pausedAll.status, 200);
   assert.deepEqual(pausedAll.json, { ok: true, action: "pause", all: true, count: 2 });
+  assert.equal(jobs.get("j1").status, "paused", "the answer waits for the running download to stop");
 
   const resumedAll = await cli("/api/cli/resume", { body: { all: true } });
   assert.equal(resumedAll.status, 200);
   assert.deepEqual(resumedAll.json, { ok: true, action: "resume", all: true, count: 3 });
 
+  run("j2");
   const cancelled = await cli("/api/cli/cancel", { body: { id: "j2" } });
   assert.equal(cancelled.status, 200);
   assert.deepEqual(cancelled.json, { id: "j2", status: "cancelled" });

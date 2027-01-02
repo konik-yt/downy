@@ -4,6 +4,62 @@
 !include "LogicLib.nsh"
 !include "WinMessages.nsh"
 
+; Sets $5 to "1" when the user has a Path value that ReadRegStr could not read. Uses $2 and $4.
+!macro FindUserPath
+  StrCpy $4 0
+  StrCpy $5 "0"
+  ${Do}
+    ClearErrors
+    EnumRegValue $2 HKCU "Environment" $4
+    ${If} ${Errors}
+      ${Break}
+    ${EndIf}
+    ${If} $2 == ""
+      ${Break}
+    ${EndIf}
+    ${If} $2 == "Path"
+      StrCpy $5 "1"
+      ${Break}
+    ${EndIf}
+    IntOp $4 $4 + 1
+  ${Loop}
+!macroend
+
+; Moves the first entry of the ";" list in $3 to $2. Uses $4 and $6.
+!macro NextPathEntry
+  StrCpy $4 0
+  ${Do}
+    StrCpy $6 $3 1 $4
+    ${If} $6 == ""
+      StrCpy $2 $3
+      StrCpy $3 ""
+      ${Break}
+    ${EndIf}
+    ${If} $6 == ";"
+      ${If} $4 == 0
+        StrCpy $2 ""
+      ${Else}
+        StrCpy $2 $3 $4
+      ${EndIf}
+      IntOp $4 $4 + 1
+      StrCpy $3 $3 "" $4
+      ${Break}
+    ${EndIf}
+    IntOp $4 $4 + 1
+  ${Loop}
+!macroend
+
+; Drops trailing backslashes from $R0. Uses $6.
+!macro TrimBackslashes
+  ${DoWhile} $R0 != ""
+    StrCpy $6 $R0 1 -1
+    ${If} $6 != "\"
+      ${Break}
+    ${EndIf}
+    StrCpy $R0 $R0 -1
+  ${Loop}
+!macroend
+
 !macro customInstall
   Push $0
   Push $1
@@ -15,34 +71,11 @@
   Push $R0
 
   StrCpy $1 "$INSTDIR\resources\bin"
-  ${DoWhile} $1 != ""
-    StrCpy $6 $1 1 -1
-    ${If} $6 != "\"
-      ${Break}
-    ${EndIf}
-    StrCpy $1 $1 -1
-  ${Loop}
 
   ClearErrors
   ReadRegStr $0 HKCU "Environment" "Path"
   ${If} ${Errors}
-    StrCpy $4 0
-    StrCpy $5 "0"
-    ${Do}
-      ClearErrors
-      EnumRegValue $2 HKCU "Environment" $4
-      ${If} ${Errors}
-        ${Break}
-      ${EndIf}
-      ${If} $2 == ""
-        ${Break}
-      ${EndIf}
-      ${If} $2 == "Path"
-        StrCpy $5 "1"
-        ${Break}
-      ${EndIf}
-      IntOp $4 $4 + 1
-    ${Loop}
+    !insertmacro FindUserPath
 
     ${If} $5 == "1"
       DetailPrint "User PATH could not be read safely (too long). See docs/agents.md to add $1 to PATH manually."
@@ -58,35 +91,10 @@
     StrCpy $5 "0"
 
     ${DoWhile} $3 != ""
-      StrCpy $4 0
-      ${Do}
-        StrCpy $6 $3 1 $4
-        ${If} $6 == ""
-          StrCpy $2 $3
-          StrCpy $3 ""
-          ${Break}
-        ${EndIf}
-        ${If} $6 == ";"
-          ${If} $4 == 0
-            StrCpy $2 ""
-          ${Else}
-            StrCpy $2 $3 $4
-          ${EndIf}
-          IntOp $4 $4 + 1
-          StrCpy $3 $3 "" $4
-          ${Break}
-        ${EndIf}
-        IntOp $4 $4 + 1
-      ${Loop}
+      !insertmacro NextPathEntry
 
       StrCpy $R0 $2
-      ${DoWhile} $R0 != ""
-        StrCpy $6 $R0 1 -1
-        ${If} $6 != "\"
-          ${Break}
-        ${EndIf}
-        StrCpy $R0 $R0 -1
-      ${Loop}
+      !insertmacro TrimBackslashes
 
       ${If} $R0 == $1
         StrCpy $5 "1"
@@ -138,34 +146,11 @@
   Push $R1
 
   StrCpy $1 "$INSTDIR\resources\bin"
-  ${DoWhile} $1 != ""
-    StrCpy $6 $1 1 -1
-    ${If} $6 != "\"
-      ${Break}
-    ${EndIf}
-    StrCpy $1 $1 -1
-  ${Loop}
 
   ClearErrors
   ReadRegStr $0 HKCU "Environment" "Path"
   ${If} ${Errors}
-    StrCpy $4 0
-    StrCpy $5 "0"
-    ${Do}
-      ClearErrors
-      EnumRegValue $2 HKCU "Environment" $4
-      ${If} ${Errors}
-        ${Break}
-      ${EndIf}
-      ${If} $2 == ""
-        ${Break}
-      ${EndIf}
-      ${If} $2 == "Path"
-        StrCpy $5 "1"
-        ${Break}
-      ${EndIf}
-      IntOp $4 $4 + 1
-    ${Loop}
+    !insertmacro FindUserPath
 
     ${If} $5 == "1"
       DetailPrint "User PATH could not be read safely (too long). See docs/agents.md to remove $1 from PATH manually."
@@ -176,39 +161,14 @@
     StrCpy $R1 ""
 
     ${DoWhile} $3 != ""
-      StrCpy $4 0
-      ${Do}
-        StrCpy $6 $3 1 $4
-        ${If} $6 == ""
-          StrCpy $2 $3
-          StrCpy $3 ""
-          ${Break}
-        ${EndIf}
-        ${If} $6 == ";"
-          ${If} $4 == 0
-            StrCpy $2 ""
-          ${Else}
-            StrCpy $2 $3 $4
-          ${EndIf}
-          IntOp $4 $4 + 1
-          StrCpy $3 $3 "" $4
-          ${Break}
-        ${EndIf}
-        IntOp $4 $4 + 1
-      ${Loop}
+      !insertmacro NextPathEntry
 
       ${If} $2 == ""
         ${Continue}
       ${EndIf}
 
       StrCpy $R0 $2
-      ${DoWhile} $R0 != ""
-        StrCpy $6 $R0 1 -1
-        ${If} $6 != "\"
-          ${Break}
-        ${EndIf}
-        StrCpy $R0 $R0 -1
-      ${Loop}
+      !insertmacro TrimBackslashes
 
       ${If} $R0 == $1
         StrCpy $5 "1"

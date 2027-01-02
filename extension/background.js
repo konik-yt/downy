@@ -71,6 +71,8 @@ function maybeReload() {
     const { reloadedFor } = await chrome.storage.local.get("reloadedFor");
     if (reloadedFor === bundled) return;
     await chrome.storage.local.set({ reloadedFor: bundled });
+    // Work that began during these storage calls comes first. track() tries again after it.
+    if (busy) return chrome.storage.local.remove("reloadedFor");
     chrome.runtime.reload();
   }, 1000);
 }
@@ -86,10 +88,10 @@ async function track(promise) {
   }
 }
 
-async function handle(msg) {
+async function handle(msg, sender) {
   switch (msg.type) {
     case "status": return call("/api/status");
-    case "formats": return call("/api/formats", { url: msg.url, cookies: await pageCookies(msg.url) });
+    case "formats": return call("/api/formats", { url: msg.url, cookies: await pageCookies(msg.url, await incognitoStore(sender.tab?.incognito)) });
     case "download": return call("/api/download", { url: msg.url, option: msg.option });
     case "list": {
       const qs = msg.id ? `?id=${encodeURIComponent(msg.id)}` : msg.limit ? `?limit=${encodeURIComponent(msg.limit)}` : "";
@@ -99,8 +101,8 @@ async function handle(msg) {
     case "cancel": return call("/api/cancel", { id: msg.id });
     case "pause": return call("/api/pause", { id: msg.id });
     case "resume": return call("/api/resume", { id: msg.id });
-    case "open": return call("/api/open", { id: msg.id, select: msg.select !== false });
-    case "manager": return call("/api/show", { id: msg.id || "" });
+    case "open": return call("/api/open", { id: msg.id });
+    case "manager": return call("/api/show", {});
     case "playlist": return call("/api/playlist", { url: msg.url });
     case "grab": return grab(msg.tabId);
   }
@@ -110,7 +112,8 @@ async function handle(msg) {
 // Sites like Reddit and Vimeo only show videos to signed-in users, so yt-dlp gets
 // the site's cookies. Not for YouTube, where yt-dlp warns that cookies can get an
 // account flagged. A player on a subdomain (player.vimeo.com) gets its parent site's cookies.
-async function pageCookies(url) {
+async function pageCookies(url, storeId) {
+  if (storeId === null) return [];
   let host;
   try {
     host = new URL(url).hostname.replace(/^www\./, "");
@@ -126,8 +129,8 @@ async function pageCookies(url) {
   const withParent = labels.length >= 3 && labels[1].length > 3 && !shared;
   try {
     const lists = await Promise.all([
-      chrome.cookies.getAll({ url }),
-      withParent ? chrome.cookies.getAll({ domain: parent }) : [],
+      chrome.cookies.getAll({ url, storeId }),
+      withParent ? chrome.cookies.getAll({ domain: parent, storeId }) : [],
     ]);
     const seen = new Set();
     const out = [];
@@ -186,7 +189,8 @@ async function grab(tabId) {
   if (!links.length) throw new Error("This page has no links to files.");
   const origins = [...new Set(links.map((l) => new URL(l.url).origin))].slice(0, 50);
   const cookies = {};
-  const headers = await Promise.all(origins.map((origin) => cookieHeader(origin + "/")));
+  const storeId = await incognitoStore(tab.incognito);
+  const headers = await Promise.all(origins.map((origin) => cookieHeader(origin + "/", storeId)));
   for (let i = 0; i < origins.length; i++) {
     if (headers[i]) cookies[origins[i]] = headers[i];
   }
@@ -223,11 +227,11 @@ function safeUrl(url, mime) {
   return s.slice(0, 2048);
 }
 
-// An incognito download needs the cookies of the incognito store. Chrome lists that store
+// An incognito download or tab needs the cookies of the incognito store. Chrome lists that store
 // only when the extension may run in incognito. Without it the answer is null, so no
 // cookies go out rather than the wrong ones.
-async function incognitoStore(item) {
-  if (!item.incognito) return undefined;
+async function incognitoStore(incognito) {
+  if (!incognito) return undefined;
   try {
     const stores = await chrome.cookies.getAllCookieStores();
     return stores.find((s) => s.id !== "0")?.id ?? null;
@@ -247,34 +251,15 @@ async function cookieHeader(url, storeId) {
 }
 
 // Downloads Chrome finishes by itself and then hands to Downy, keyed by download id.
-// Session storage outlives a sleeping service worker; the Map is for Chrome versions without it.
-const watchedMemory = new Map();
+// Session storage outlives a sleeping service worker.
 const watchKey = (id) => `watch:${id}`;
+const watch = (id, meta) => chrome.storage.session.set({ [watchKey(id)]: meta });
 
-async function watch(id, meta) {
-  if (chrome.storage.session) {
-    try {
-      await chrome.storage.session.set({ [watchKey(id)]: meta });
-      return;
-    } catch {}
-  }
-  watchedMemory.set(id, meta);
-}
-
-// Removes the download from the watched list and returns what was saved for it, or null.
+// Removes the download from the watched list and returns what was saved for it, if anything.
 async function unwatch(id) {
-  let meta = watchedMemory.get(id) || null;
-  watchedMemory.delete(id);
-  if (chrome.storage.session) {
-    try {
-      const key = watchKey(id);
-      const got = (await chrome.storage.session.get(key))[key];
-      if (got) {
-        meta = got;
-        await chrome.storage.session.remove(key);
-      }
-    } catch {}
-  }
+  const key = watchKey(id);
+  const meta = (await chrome.storage.session.get(key))[key];
+  if (meta) await chrome.storage.session.remove(key);
   return meta;
 }
 
@@ -284,7 +269,7 @@ async function unwatch(id) {
 async function takeOver(item) {
   const url = item.finalUrl || item.url || "";
   if (item.byExtensionId === chrome.runtime.id) return false;
-  if (/^(file|chrome|chrome-extension):/i.test(url)) return false;
+  if (!/^(https?|blob|data):/i.test(url)) return false;
   if (!(await catching())) return false;
   const meta = {
     url: safeUrl(url, item.mime),
@@ -302,14 +287,13 @@ async function takeOver(item) {
     await watch(item.id, meta);
     return false;
   }
-  if (!/^https?:/i.test(url)) return false;
 
   // Paused first, so Chrome doesn't finish the file while Downy checks the link.
   await chrome.downloads.pause(item.id).catch(() => {});
   let taken = false;
   let alreadyDone = false;
   try {
-    const storeId = await incognitoStore(item);
+    const storeId = await incognitoStore(item.incognito);
     const redirected = item.finalUrl && item.url && item.finalUrl !== item.url;
     const [[now], cookies, fallbackCookies] = await Promise.all([
       chrome.downloads.search({ id: item.id }),
@@ -386,8 +370,8 @@ chrome.downloads.onChanged.addListener((delta) => {
   else if (state === "complete") track(handOver(delta.id)).catch(() => {});
 });
 
-chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
-  track(handle(msg)).then(
+chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+  track(handle(msg, sender)).then(
     (data) => reply({ ok: true, data }),
     (err) => reply({ ok: false, error: err.message, offline: !!err.offline }),
   );

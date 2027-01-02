@@ -7,11 +7,48 @@ const { spawnSync } = require("child_process");
 const { EXIT } = require("../src/cli/errors");
 const { COMMANDS, GLOBAL_OPTIONS } = require("../src/cli/parse");
 const PKG_VERSION = require("../package.json").version;
-const { APP_DIR, sha256, parseSingleJson, assertErrorJson, runProcess, startHarness } = require("./cli-helpers");
+const { sha256 } = require("./helpers");
+const { APP_DIR, parseSingleJson, assertErrorJson, runProcess, startHarness } = require("./cli-helpers");
 
 const CMD_SHIM_PATH = path.join(APP_DIR, "bin", "downy.cmd");
 
 const PS1_SHIM_PATH = path.join(APP_DIR, "bin", "downy.ps1");
+
+// The shell passed the whole link on, & and all, and the file arrived.
+function assertAmpDownload(res, fixtures, before) {
+  assert.equal(res.code, EXIT.OK, res.stderr);
+  const json = parseSingleJson(res.stdout);
+  assert.equal(json.state, "done");
+  assert.equal(sha256(fs.readFileSync(json.path)), fixtures.fastHash);
+  const urls = fixtures.log.slice(before).map((r) => r.url);
+  assert.ok(urls.includes("/fast.bin?a=1&b=2"), `The server got ${urls.join(", ")}`);
+}
+
+const noSh = process.platform === "win32" && spawnSync("where.exe", ["sh.exe"], { windowsHide: true }).status !== 0;
+test("under WSL the downy script passes the DOWNY_ variables on to Downy.exe", { skip: noSh && "sh is not installed" }, async (t) => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "downy-cli-wsl-"));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const bin = path.join(temp, "resources", "bin");
+  fs.cpSync(path.join(APP_DIR, "bin"), bin, { recursive: true });
+  fs.cpSync(path.join(APP_DIR, "src", "cli"), path.join(temp, "resources", "cli"), { recursive: true });
+  // WSL only hands Windows programs the variables that WSLENV names.
+  fs.writeFileSync(path.join(temp, "Downy.exe"), '#!/bin/sh\necho "$WSLENV"\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, "wslpath"), '#!/bin/sh\necho "$2"\n', { mode: 0o755 });
+
+  const wslenv = async (own) => {
+    const res = await runProcess("sh", ["-c", 'PATH="$PWD:$PATH" exec ./downy status'], {
+      cwd: bin,
+      env: { ...process.env, WSL_DISTRO_NAME: "Ubuntu", WSLENV: own },
+    });
+    assert.equal(res.code, 0, res.stderr);
+    return res.stdout.trim().split(":");
+  };
+  const names = ["DOWNY_PORT", "DOWNY_USER_DATA", "DOWNY_APP", "DOWNY_NO_AUTOSTART", "DOWNY_START_TIMEOUT_MS", "ELECTRON_RUN_AS_NODE"];
+  assert.deepEqual((await wslenv("")).sort(), [...names].sort());
+  // A variable the user already shares keeps their flags.
+  const shared = ["EDITOR", "DOWNY_USER_DATA/p"];
+  assert.deepEqual((await wslenv(shared.join(":"))).sort(), [...shared, ...names.filter((n) => n !== "DOWNY_USER_DATA")].sort());
+});
 
 if (process.platform === "win32") {
   // Windows PowerShell 5.1 comes with Windows. PowerShell 7 (pwsh) is tested where it is installed.
@@ -96,7 +133,7 @@ if (process.platform === "win32") {
     };
     const ampUrl = `${fixtures.base}/fast.bin?a=1&b=2`;
 
-    const beforePs1 = fixtures.fullUrls.length;
+    const beforePs1 = fixtures.log.length;
     const ps1Res = await runProcess(
       "powershell.exe",
       [
@@ -114,16 +151,9 @@ if (process.platform === "win32") {
       ],
       { env: childEnv, cwd: APP_DIR },
     );
-    assert.equal(ps1Res.code, EXIT.OK, ps1Res.stderr);
-    const ps1Json = parseSingleJson(ps1Res.stdout, "downy.ps1 stdout");
-    assert.equal(ps1Json.state, "done");
-    assert.equal(sha256(fs.readFileSync(ps1Json.path)), fixtures.fastHash);
-    assert.ok(
-      fixtures.fullUrls.slice(beforePs1).includes("/fast.bin?a=1&b=2"),
-      `Expected fixture server to receive /fast.bin?a=1&b=2 for downy.ps1, got: ${fixtures.fullUrls.slice(beforePs1).join(", ")}`,
-    );
+    assertAmpDownload(ps1Res, fixtures, beforePs1);
 
-    const beforeCmd = fixtures.fullUrls.length;
+    const beforeCmd = fixtures.log.length;
     const escapedCmdPath = CMD_SHIM_PATH.replace(/'/g, "''");
     const cmdRes = await runProcess(
       "powershell.exe",
@@ -134,14 +164,7 @@ if (process.platform === "win32") {
       ],
       { env: childEnv, cwd: APP_DIR },
     );
-    assert.equal(cmdRes.code, EXIT.OK, cmdRes.stderr);
-    const cmdJson = parseSingleJson(cmdRes.stdout, "downy.cmd stdout");
-    assert.equal(cmdJson.state, "done");
-    assert.equal(sha256(fs.readFileSync(cmdJson.path)), fixtures.fastHash);
-    assert.ok(
-      fixtures.fullUrls.slice(beforeCmd).includes("/fast.bin?a=1&b=2"),
-      `Expected fixture server to receive /fast.bin?a=1&b=2 for downy.cmd --%, got: ${fixtures.fullUrls.slice(beforeCmd).join(", ")}`,
-    );
+    assertAmpDownload(cmdRes, fixtures, beforeCmd);
   });
 
   test("downy.cmd --% works under PowerShell Restricted execution policy", async (t) => {
@@ -157,7 +180,7 @@ if (process.platform === "win32") {
     childEnv[pathKey] = `${binDir}${path.delimiter}${childEnv[pathKey] || ""}`;
 
     const ampUrl = `${fixtures.base}/fast.bin?a=1&b=2`;
-    const before = fixtures.fullUrls.length;
+    const before = fixtures.log.length;
     const res = await runProcess(
       "powershell.exe",
       [
@@ -169,14 +192,7 @@ if (process.platform === "win32") {
       ],
       { env: childEnv, cwd: APP_DIR },
     );
-    assert.equal(res.code, EXIT.OK, res.stderr);
-    const json = parseSingleJson(res.stdout, "restricted downy.cmd stdout");
-    assert.equal(json.state, "done");
-    assert.equal(sha256(fs.readFileSync(json.path)), fixtures.fastHash);
-    assert.ok(
-      fixtures.fullUrls.slice(before).includes("/fast.bin?a=1&b=2"),
-      `Expected fixture server to receive /fast.bin?a=1&b=2, got: ${fixtures.fullUrls.slice(before).join(", ")}`,
-    );
+    assertAmpDownload(res, fixtures, before);
   });
 
   test("downy.ps1 Electron fallback preserves URL with & when node is absent from PATH", async (t) => {
@@ -223,6 +239,13 @@ if (process.platform === "win32") {
       payload.error.includes("ftp://x/?a=1&b=2"),
       `Expected error to contain full URL ftp://x/?a=1&b=2, got: ${payload.error}`,
     );
+
+    const lines = await runProcess(
+      psExe,
+      ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", `@(& '${path.join(temp, "bin", "downy.ps1")}' help list)[0]`],
+      { env: minimalEnv, cwd: temp, timeoutMs: 120000 },
+    );
+    assert.equal(lines.stdout, "Usage:\r\n", "Expected one string per line of output");
   });
 
   test("downy.ps1 preserves empty --name argument on node path in Windows PowerShell", async () => {

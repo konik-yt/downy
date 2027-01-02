@@ -131,4 +131,4 @@ function tightest(...rates) {
   return best;
 }
 
-module.exports = { Limiter, tightest, BURST_SECS, MIN_BURST };
+module.exports = { Limiter, tightest };

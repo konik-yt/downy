@@ -6,6 +6,9 @@ const { execFile } = require("child_process");
 const tools = require("./tools");
 
 const TTL = 60 * 60 * 1000; // stream URLs stay valid for several hours; one hour is safe.
+const COOKIE_KEEP = 24 * TTL;
+const EXTRACT_TIMEOUT = 2 * 60 * 1000;
+const JAR_LIFE = 2 * EXTRACT_TIMEOUT; // no yt-dlp still reads a cookie file older than this.
 const YOUTUBE_HOSTS = /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com)$/i;
 const YOUTU_BE_HOST = /(^|\.)youtu\.be$/i;
 const YOUTUBE_COM_HOST = /(^|\.)youtube\.com$/i;
@@ -15,8 +18,7 @@ const CHILD_ENV = { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" }
 function parseHttpUrl(url) {
   if (typeof url !== "string" || !HTTP_START.test(url)) return null;
   try {
-    const u = new URL(url);
-    return u.protocol === "https:" || u.protocol === "http:" ? u : null;
+    return new URL(url);
   } catch {
     return null;
   }
@@ -32,16 +34,17 @@ function isHttpUrl(url) {
   return !!parseHttpUrl(url);
 }
 
-// The id of a link to one video: /watch?v=, youtu.be/<id>, /shorts/<id> or /live/<id>. Empty for anything else.
+// The id of a link to one video: /watch?v=, youtu.be/<id>, /shorts/<id>, /live/<id> or /embed/<id>.
+// Empty for anything else, such as youtu.be/playlist and /embed/videoseries, which name a playlist.
 function singleVideoId(url) {
   const u = parseHttpUrl(url);
   if (!u || !YOUTUBE_HOSTS.test(u.hostname)) return "";
   const parts = u.pathname.split("/").filter(Boolean);
   let id = "";
-  if (YOUTU_BE_HOST.test(u.hostname)) id = parts[0] || "";
-  else if (parts[0] === "watch") id = u.searchParams.get("v") || "";
-  else if (parts[0] === "shorts" || parts[0] === "live") id = parts[1] || "";
-  return /^[\w-]+$/.test(id) ? id : "";
+  if (parts[0] === "watch") id = u.searchParams.get("v") || "";
+  else if (parts[0] === "shorts" || parts[0] === "live" || parts[0] === "embed") id = parts[1] || "";
+  else if (YOUTU_BE_HOST.test(u.hostname)) id = parts[0] || "";
+  return /^(?!(playlist|videoseries|live_stream)$)[\w-]+$/.test(id) ? id : "";
 }
 
 const isSingleVideo = (url) => !!singleVideoId(url);
@@ -206,7 +209,7 @@ function buildOptions(info) {
     const f = formats[i];
     const hasV = f.vcodec && f.vcodec !== "none";
     const hasA = f.acodec && f.acodec !== "none";
-    if (f.vcodec !== "none") hasAnyVideo = true;
+    if (f.vcodec !== "none" && f.ext !== "mhtml") hasAnyVideo = true;
     if (f.vcodec === "none" && hasA) {
       const sc = audioScore(f);
       if (f.ext === "m4a" && sc.http) {
@@ -244,8 +247,8 @@ function buildOptions(info) {
     const h = heights[i];
     let video = videoByH.get(h)?.f || null;
     let streams;
-    if (video && audio) {
-      streams = [stream("video", video), { ...audioStream }];
+    if (video && (audio || !combinedByH.size)) {
+      streams = audio ? [stream("video", video), { ...audioStream }] : [stream("video", video)];
     } else {
       // Old videos may only have a combined stream at this height.
       video = combinedByH.get(h) || null;
@@ -319,21 +322,22 @@ class InfoCache {
     this.listings = new Map(); // url -> { at, listing }
     this.pendingListings = new Map();
     // Page cookies the extension sent, kept in memory only, for when stream links need refreshing.
-    this.cookies = new Map();
+    this.cookies = new Map(); // url -> { list, used, timer }
     fs.mkdirSync(dir, { recursive: true });
   }
 
   async get(url, { fresh = false, cookies, sourceAddress } = {}) {
     if (!isHttpUrl(url)) throw new Error("Downy can only read http and https pages");
     for (const [key, e] of this.entries) if (Date.now() - e.at >= TTL) this.entries.delete(key);
-    if (Array.isArray(cookies) && cookies.length && !isYoutubeUrl(url)) this.cookies.set(url, cookies);
+    const list = this.keepCookies(url, cookies);
     const key = sourceAddress ? `${url} via ${sourceAddress}` : url;
     const hit = this.entries.get(key);
-    if (!fresh && hit && Date.now() - hit.at < TTL) return hit;
+    if (!fresh && hit) return hit;
     if (this.pending.has(key)) return this.pending.get(key);
-    const job = this.extract(url, this.cookies.get(url), sourceAddress).then(async (info) => {
-      // Named after the cache key, since the video id comes from the site and could hold "..\".
-      const name = crypto.createHash("sha256").update(key).digest("hex").slice(0, 32);
+    const job = this.extract(url, list, sourceAddress).then(async (info) => {
+      // A new name each time, since a running yt-dlp may be reading the last file. The video id
+      // is not in it, because it comes from the site and could hold "..\".
+      const name = crypto.randomBytes(16).toString("hex");
       const file = path.join(this.dir, `${name}.info.json`);
       await fs.promises.writeFile(file, JSON.stringify(info));
       const entry = { at: Date.now(), info, file };
@@ -342,6 +346,26 @@ class InfoCache {
     }).finally(() => this.pending.delete(key));
     this.pending.set(key, job);
     return job;
+  }
+
+  // The extension sends cookies for every video the mouse rests on, so they are forgotten after an hour.
+  // Downy itself reads a page without sending any, for a download, and that keeps them for a day.
+  keepCookies(url, sent) {
+    const kept = this.cookies.get(url);
+    const given = Array.isArray(sent) && sent.length > 0 && !isYoutubeUrl(url);
+    if (!given && !kept) return undefined;
+    clearTimeout(kept?.timer);
+    // An empty list comes from a tab without cookies, such as an incognito one, so older ones must not be used for it.
+    if (!given && Array.isArray(sent)) {
+      this.cookies.delete(url);
+      return undefined;
+    }
+    const list = given ? sent : kept.list;
+    const used = !given || !!kept?.used;
+    const timer = setTimeout(() => this.cookies.delete(url), used ? COOKIE_KEEP : TTL);
+    timer.unref();
+    this.cookies.set(url, { list, used, timer });
+    return list;
   }
 
   // The videos of a playlist or channel tab, from one `--flat-playlist` run. Kept in memory only, so
@@ -361,17 +385,22 @@ class InfoCache {
     return job;
   }
 
-  // Deletes info files older than the TTL that no download in `keep` (a Set of paths) still needs.
+  // Deletes info files older than the TTL that no download in `keep` (a Set of paths) still needs, and
+  // cookie files left behind when Downy closed while yt-dlp ran. That yt-dlp may still be running, and
+  // it writes the file again when it ends, so a recent one is deleted once yt-dlp's time is up.
   prune(keep) {
     let names = [];
     try {
       names = fs.readdirSync(this.dir);
     } catch {}
     for (const name of names) {
-      if (!name.endsWith(".info.json")) continue;
       const file = path.join(this.dir, name);
       try {
-        if (!keep.has(path.resolve(file)) && Date.now() - fs.statSync(file).mtimeMs > TTL) fs.rmSync(file, { force: true });
+        const age = Date.now() - fs.statSync(file).mtimeMs;
+        if (/^cookies-.*\.txt$/.test(name)) {
+          if (age > JAR_LIFE) fs.rmSync(file, { force: true });
+          else setTimeout(() => fs.rm(file, { force: true }, () => {}), JAR_LIFE).unref();
+        } else if (name.endsWith(".info.json") && age > TTL && !keep.has(path.resolve(file))) fs.rmSync(file, { force: true });
       } catch {}
     }
   }
@@ -397,7 +426,7 @@ class InfoCache {
     args.push("--", url);
     const done = () => jar && fs.rm(jar, { force: true }, () => {});
     return new Promise((resolve, reject) => {
-      execFile(bin, args, { windowsHide: true, maxBuffer: 256 * 1024 * 1024, timeout: flat ? 300000 : 120000, env: CHILD_ENV },
+      execFile(bin, args, { windowsHide: true, maxBuffer: 256 * 1024 * 1024, timeout: flat ? 300000 : EXTRACT_TIMEOUT, env: CHILD_ENV },
         (err, stdout, stderr) => {
           done();
           if (err) {
@@ -416,5 +445,5 @@ class InfoCache {
 
 module.exports = {
   isYoutubeUrl, isHttpUrl, singleVideoId, isSingleVideo, playlistUrl, parseListing, QUALITIES, quality, publicQualities, pickOption,
-  humanSize, buildOptions, publicOptions, storyboard, cookieFile, InfoCache, TTL,
+  humanSize, buildOptions, publicOptions, storyboard, cookieFile, InfoCache, TTL, CHILD_ENV,
 };

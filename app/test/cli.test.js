@@ -8,17 +8,19 @@ const path = require("path");
 const { EXIT } = require("../src/cli/errors");
 const { run: runCliInProcess } = require("../src/cli/downy");
 const { createClient, resolvePort } = require("../src/cli/client");
+const { formatDownloadTable } = require("../src/cli/format");
 const { parseArgs, parseRate, COMMANDS, GLOBAL_OPTIONS } = require("../src/cli/parse");
-const { APP_DIR, freePort, parseSingleJson, assertErrorJson } = require("./cli-helpers");
+const { freePort } = require("./helpers");
+const { APP_DIR, parseSingleJson, assertErrorJson } = require("./cli-helpers");
 
-async function runCompletion(argv) {
+async function runInProcess(argv, { client, stdoutIsTTY = true } = {}) {
   let stdout = "";
   let stderr = "";
   const code = await runCliInProcess(argv, {
     stdout: { write(chunk) { stdout += chunk; } },
     stderr: { write(chunk) { stderr += chunk; } },
-    stdoutIsTTY: true,
-    createClient: () => assert.fail("completion must not talk to Downy"),
+    stdoutIsTTY,
+    createClient: () => (client ? { ...client, close: () => {} } : assert.fail("this command must not talk to Downy")),
   });
   return { code, stdout, stderr };
 }
@@ -75,9 +77,9 @@ test("createClient auto-starts Downy in tray, strips ELECTRON_RUN_AS_NODE, and r
 
   const mockServer = http.createServer((req, res) => {
     receivedToken = req.headers["x-downy-token"] || null;
-    if (req.url === "/api/status" && receivedToken === freshToken) {
+    if (receivedToken === freshToken) {
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: true, version: 2, app: true }));
+      res.end(JSON.stringify(req.url === "/api/status" ? { ok: true, version: 2, app: true } : { downloads: [] }));
       return;
     }
     res.writeHead(401, { "Content-Type": "application/json" });
@@ -118,14 +120,99 @@ test("createClient auto-starts Downy in tray, strips ELECTRON_RUN_AS_NODE, and r
     },
   });
 
-  const status = await client.appStatus();
-  assert.equal(status.ok, true);
+  assert.deepEqual(await client.list(), []);
   assert.ok(spawnCall, "Expected spawnFn to be invoked");
   assert.ok(spawnCall.args.includes("--tray"), `Expected --tray in args: ${spawnCall.args.join(" ")}`);
   assert.equal("ELECTRON_RUN_AS_NODE" in spawnCall.options.env, false);
   assert.equal(spawnCall.options.env.DOWNY_PORT, String(port));
   assert.equal(spawnCall.options.env.DOWNY_USER_DATA, userDataDir);
   assert.equal(receivedToken, freshToken);
+});
+
+test("auto-start drops ELECTRON_RUN_AS_NODE however it is spelled", async () => {
+  let childEnv = null;
+  const client = createClient({
+    port: await freePort(),
+    userDataDir: os.tmpdir(),
+    env: { DOWNY_APP: process.execPath, electron_run_as_node: "1" },
+    spawnFn: (command, args, options) => {
+      childEnv = options.env;
+      return { on: (event, listener) => listener(new Error("not started")) };
+    },
+  });
+  await assert.rejects(() => client.list(), { code: "APP_UNREACHABLE" });
+  assert.deepEqual(Object.keys(childEnv).filter((k) => /^electron_run_as_node$/i.test(k)), []);
+});
+
+test("--dir refuses every spelling of a network path", () => {
+  const add = (dir, cwd) => () => parseArgs(["add", "https://example.com/a.bin", "--dir", dir], { cwd });
+  for (const dir of ["\\\\server\\share", "//server/share", "\\/server/share", "/\\server/share", "\\/?/C:/temp"]) {
+    assert.throws(add(dir), { code: "INVALID_OPTION" }, dir);
+  }
+  if (process.platform === "win32") {
+    assert.throws(add("sub", "\\\\server\\share"), { code: "INVALID_OPTION" });
+  }
+});
+
+test("a DOWNY_APP that does not exist is reported instead of starting another copy", async () => {
+  const missing = path.join(os.tmpdir(), "no-such-folder", "Downy.exe");
+  const client = createClient({
+    port: await freePort(),
+    userDataDir: os.tmpdir(),
+    env: { DOWNY_APP: missing },
+    spawnFn: () => assert.fail("must not start another copy"),
+  });
+  await assert.rejects(
+    () => client.list(),
+    (err) => err.exitCode === EXIT.APP_UNREACHABLE && err.message.includes(missing),
+  );
+});
+
+test("another program answering 404 on the port is reported as not Downy, and Downy is not started", async (t) => {
+  const port = await freePort();
+  const other = http.createServer((req, res) => {
+    res.writeHead(404);
+    res.end("Not Found");
+  });
+  await new Promise((resolve) => other.listen(port, "127.0.0.1", resolve));
+  const client = createClient({
+    port,
+    userDataDir: os.tmpdir(),
+    env: { DOWNY_APP: process.execPath },
+    spawnFn: () => assert.fail("must not start Downy on a port in use"),
+  });
+  t.after(async () => {
+    client.close();
+    await new Promise((resolve) => {
+      other.closeAllConnections();
+      other.close(resolve);
+    });
+  });
+  await assert.rejects(
+    () => client.list(),
+    (err) => err.exitCode === EXIT.APP_UNREACHABLE && err.code === "APP_UNREACHABLE" && /not Downy/.test(err.message),
+  );
+});
+
+test("an option value that looks like --json does not pick the error format", async () => {
+  const errorFor = async (argv, stdoutIsTTY) => (await runInProcess(argv, { stdoutIsTTY })).stderr;
+  assert.equal(JSON.parse(await errorFor(["add", "--dir", "--no-json", "ftp://bad"], false)).code, "BAD_URL");
+  assert.match(await errorFor(["add", "--name", "--json", "ftp://bad"], true), /^Error: /);
+  // A real --json still counts, even after the word that failed.
+  assert.equal(JSON.parse(await errorFor(["status", "id", "--name", "--json"], true)).code, "USAGE");
+  assert.equal(JSON.parse(await errorFor(["nonsense", "--json"], true)).code, "USAGE");
+});
+
+test("sizes keep their zeros and move to the next unit when they round up to 1024", () => {
+  const sizeOf = (bytesDone) => /(\S+ [KMGT]?B) \/ \?/.exec(formatDownloadTable([{ id: "a", bytesDone }]))[1];
+  assert.equal(sizeOf(100), "100 B");
+  assert.equal(sizeOf(1536), "1.5 KB");
+  assert.equal(sizeOf(100 * 1024), "100 KB");
+  assert.equal(sizeOf(500 * 1024 ** 2), "500 MB");
+  assert.equal(sizeOf(1.25 * 1024 ** 3), "1.25 GB");
+  assert.equal(sizeOf(1023.95 * 1024), "1 MB");
+  assert.equal(sizeOf(1023.95 * 1024 ** 2), "1 GB");
+  assert.equal(sizeOf(1023.99 * 1024 ** 3), "1 TB");
 });
 
 test("parseRate and parseArgs validate rates, options, and commands", () => {
@@ -178,7 +265,7 @@ test("parseRate and parseArgs validate rates, options, and commands", () => {
 });
 
 test("completion powershell prints every command with its options and never creates a client", async () => {
-  const res = await runCompletion(["completion", "powershell"]);
+  const res = await runInProcess(["completion", "powershell"]);
   assert.equal(res.code, EXIT.OK, res.stderr);
   assert.match(res.stdout, /Register-ArgumentCompleter -Native/);
   // eslint-disable-next-line no-control-regex
@@ -197,55 +284,23 @@ test("completion powershell prints every command with its options and never crea
     assert.ok(globals.includes(`'${name}'`), `Script is missing global option ${name}`);
   }
 
-  assert.equal((await runCompletion(["completion", "powershell", "--json"])).stdout, res.stdout);
+  assert.equal((await runInProcess(["completion", "powershell", "--json"])).stdout, res.stdout);
 });
 
 test("completion refuses a missing shell, an unknown shell and extra arguments", async () => {
   for (const argv of [["completion"], ["completion", "bash"], ["completion", "powershell", "x"], ["completion", "powershell", "--all"]]) {
-    const res = await runCompletion(argv);
+    const res = await runInProcess(argv);
     assert.equal(res.code, EXIT.USAGE, argv.join(" "));
     assert.equal(res.stdout, "");
   }
 });
 
 test("pause and resume human output report actual state for done downloads", async () => {
-  const makeBufferStream = () => {
-    let text = "";
-    return {
-      write(chunk) { text += String(chunk); },
-      value: () => text,
-    };
-  };
-
-  const makeMockClient = (state) => () => ({
-    pause: async ({ id }) => ({ id, state }),
-    resume: async ({ id }) => ({ id, state }),
-    close: () => {},
-  });
-
-  const pauseOut = makeBufferStream();
-  const pauseErr = makeBufferStream();
-  const pauseCode = await runCliInProcess(["pause", "dl-1", "--no-json"], {
-    stdout: pauseOut,
-    stderr: pauseErr,
-    stdoutIsTTY: true,
-    createClient: makeMockClient("done"),
-  });
-  assert.equal(pauseCode, EXIT.OK);
-  assert.equal(pauseErr.value(), "");
-  assert.equal(pauseOut.value(), "Download dl-1 is done.\n");
-
-  const resumeOut = makeBufferStream();
-  const resumeErr = makeBufferStream();
-  const resumeCode = await runCliInProcess(["resume", "dl-1", "--no-json"], {
-    stdout: resumeOut,
-    stderr: resumeErr,
-    stdoutIsTTY: true,
-    createClient: makeMockClient("done"),
-  });
-  assert.equal(resumeCode, EXIT.OK);
-  assert.equal(resumeErr.value(), "");
-  assert.equal(resumeOut.value(), "Download dl-1 is done.\n");
+  const answer = async ({ id }) => ({ id, state: "done" });
+  for (const command of ["pause", "resume"]) {
+    const res = await runInProcess([command, "dl-1", "--no-json"], { client: { [command]: answer } });
+    assert.deepEqual(res, { code: EXIT.OK, stdout: "Download dl-1 is done.\n", stderr: "" });
+  }
 });
 
 test("list --status filters by one or multiple statuses and rejects unknown ones", async () => {
@@ -255,43 +310,25 @@ test("list --status filters by one or multiple statuses and rejects unknown ones
     { id: "d3", state: "done", url: "https://example.com/3" },
   ];
 
-  const runList = async (args) => {
-    let out = "";
-    let err = "";
-    const code = await runCliInProcess(args, {
-      stdout: { write(chunk) { out += String(chunk); } },
-      stderr: { write(chunk) { err += String(chunk); } },
-      stdoutIsTTY: false,
-      createClient: () => ({
-        list: async () => sample,
-        close: () => {},
-      }),
-    });
-    return { code, stdout: out, stderr: err };
-  };
+  const runList = (args) => runInProcess(args, { client: { list: async () => sample }, stdoutIsTTY: false });
 
-  // Single status
   const single = await runList(["list", "--status", "paused", "--json"]);
   assert.equal(single.code, EXIT.OK, single.stderr);
   assert.deepEqual(parseSingleJson(single.stdout).map((d) => d.id), ["d1"]);
 
-  // Two statuses
   const multi = await runList(["list", "--status", "paused,error", "--json"]);
   assert.equal(multi.code, EXIT.OK, multi.stderr);
   assert.deepEqual(parseSingleJson(multi.stdout).map((d) => d.id), ["d1", "d2"]);
 
-  // Two statuses with spaces around the comma
   const spaced = await runList(["list", "--status", "paused, error", "--json"]);
   assert.equal(spaced.code, EXIT.OK, spaced.stderr);
   assert.deepEqual(parseSingleJson(spaced.stdout).map((d) => d.id), ["d1", "d2"]);
 
-  // Unknown status
   const bad = await runList(["list", "--status", "bogus", "--json"]);
   const payload = assertErrorJson(bad, EXIT.USAGE, "INVALID_OPTION");
   assert.match(payload.error, /queued/);
   assert.match(payload.error, /cancelled/);
 
-  // Empty and comma-only statuses
   for (const raw of ["", ","]) {
     const empty = await runList(["list", "--status", raw, "--json"]);
     const emptyPayload = assertErrorJson(empty, EXIT.USAGE, "INVALID_OPTION");

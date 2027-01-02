@@ -37,8 +37,8 @@ class Prompts {
     this.settings = settings;
     this.items = new Map(); // request id -> { id, state, downloadId, kind, url, site, draft, view }
     this.boxes = new Set(); // open windows: { win, entries, collecting, site, busy }
-    let theme = settings?.get().theme;
-    settings?.on("change", (next) => {
+    let theme = settings.get().theme;
+    settings.on("change", (next) => {
       if (next.theme === theme) return;
       theme = next.theme;
       for (const box of this.boxes) box.win?.webContents.send("settings", next);
@@ -73,7 +73,7 @@ class Prompts {
     handle("prompt:submit", (box, choice) => this.submit(box, choice && typeof choice === "object" ? choice : {}));
     handle("prompt:cancel", (box) => box.win.close());
     // "Show file" on the note about a download Downy already has.
-    handle("prompt:reveal", (_box, id) => this.reveal?.(String(id)));
+    handle("prompt:reveal", (_box, id) => this.reveal(String(id)));
     ipcMain.on("prompt:size", (e, height) => {
       if (!fromApp(e)) return;
       const box = this.boxOf(e.sender);
@@ -84,7 +84,7 @@ class Prompts {
 
   // What the window says about downloads Downy already has of the same link, video or file.
   dupes(spec) {
-    return this.settings?.get().warnDuplicates === false ? [] : this.manager.duplicates(spec);
+    return this.settings.get().warnDuplicates === false ? [] : this.manager.duplicates(spec);
   }
 
   boxOf(sender) {
@@ -110,7 +110,7 @@ class Prompts {
         kind: "video", title, thumbnail: info.thumbnail || "", site, duration: info.duration || 0, storyboard: storyboard(info),
         options: publicOptions(options), optionId, targets,
         subtitles: subtitles.publicTracks(list),
-        subtitlePick: subtitles.preselect(list, this.settings?.get().subtitleLangs),
+        subtitlePick: subtitles.preselect(list, this.settings.get().subtitleLangs),
         dupes: this.dupes({ url }),
       },
     });
@@ -194,8 +194,10 @@ class Prompts {
       // For testing, like the main window: a script to run in the window, then a screenshot.
       if (testVar("DOWNY_SCREENSHOT")) {
         setTimeout(async () => {
+          if (win.isDestroyed()) return;
           if (testVar("DOWNY_PROMPT_EVAL")) await win.webContents.executeJavaScript(testVar("DOWNY_PROMPT_EVAL")).catch(() => {});
           await new Promise((r) => setTimeout(r, 600));
+          if (win.isDestroyed()) return;
           const img = await win.webContents.capturePage();
           require("fs").writeFileSync(`${testVar("DOWNY_SCREENSHOT")}-prompt-${box.entries[0]?.id}.png`, img.toPNG());
         }, 1200);
@@ -221,10 +223,10 @@ class Prompts {
     const files = box.entries.every((e) => e.kind === "file");
     return {
       collecting: box.collecting,
-      maxActive: this.settings?.get().maxActive || 3,
-      theme: this.settings?.get().theme || "original",
+      maxActive: this.settings.get().maxActive,
+      theme: this.settings.get().theme,
       // The download folder, so the window can name folders inside it the short way, like YouTube/1080p.
-      root: this.settings?.get().downloadDir || "",
+      root: this.settings.get().downloadDir,
       // Files all go to Downloads, so the window can name the folder. With videos it can't.
       dir: files ? box.entries[0]?.view.targets.file.dir || "" : "",
       entries: box.entries.map((e) => ({ id: e.id, ...e.view })),
@@ -253,15 +255,20 @@ class Prompts {
   async submit(box, choice) {
     if (box.busy) throw new Error("These downloads were already answered.");
     box.busy = true;
+    // While a video is read, the user can still close the window or leave a row out.
+    const wanted = (e) => box.win && box.entries.includes(e);
     try {
       const schedule = !!choice.schedule;
       const custom = { dir: typeof choice.dir === "string" ? choice.dir : "", name: typeof choice.name === "string" ? choice.name : "", schedule };
       if (box.entries.length === 1 && !box.collecting) {
         const item = box.entries[0];
         const subs = Array.isArray(choice.subtitles) && choice.subtitles.every((x) => typeof x === "string") ? choice.subtitles : undefined;
-        const d = item.kind === "video"
-          ? await this.manager.add(item.url, choice.optionId || item.view.optionId, custom, choice.clip, subs)
-          : this.manager.commit(item.zip ? chooseEntries(item.draft, item.zip, choice.files) : item.draft, custom);
+        const job = item.kind === "video"
+          ? await this.manager.draftVideo(item.url, choice.optionId || item.view.optionId, choice.clip, subs)
+          : item.zip ? chooseEntries(item.draft, item.zip, choice.files) : item.draft;
+        if (!wanted(item)) throw new Error("This download was cancelled.");
+        const d = this.manager.commit(job, custom);
+        if (subs && job.kind === "video") this.manager.rememberSubtitles(item.url, subs);
         this.started(item, d);
         box.win?.close();
         this.onStart(d);
@@ -271,12 +278,19 @@ class Prompts {
       const rank = (e) => (order.includes(e.id) ? order.indexOf(e.id) : order.length);
       const entries = [...box.entries].sort((a, b) => rank(a) - rank(b));
       const formats = choice.formats && typeof choice.formats === "object" ? choice.formats : {};
-      const drafts = [];
+      const jobs = new Map();
       for (const e of entries) {
-        drafts.push(e.kind === "video" ? await this.manager.draftVideo(e.url, String(formats[e.id] || e.view.optionId)) : e.draft);
+        if (!wanted(e)) continue;
+        try {
+          jobs.set(e, e.kind === "video" ? await this.manager.draftVideo(e.url, String(formats[e.id] || e.view.optionId)) : e.draft);
+        } catch (err) {
+          if (wanted(e)) throw err;
+        }
       }
-      const { downloads } = this.manager.commitBatch(drafts, { dir: custom.dir, schedule }, choice.mode === "all" ? "all" : "one");
-      entries.forEach((e, k) => this.started(e, downloads[k]));
+      const kept = entries.filter(wanted);
+      if (!kept.length) throw new Error("These downloads were cancelled.");
+      const { downloads } = this.manager.commitBatch(kept.map((e) => jobs.get(e)), { dir: custom.dir, schedule }, choice.mode === "all" ? "all" : "one");
+      kept.forEach((e, k) => this.started(e, downloads[k]));
       box.win?.close();
       this.onStart(downloads[0]);
       return downloads[0];

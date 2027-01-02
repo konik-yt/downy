@@ -20,8 +20,22 @@ const PAGES = new Set("html htm shtml xhtml php asp aspx jsp cgi pl cfm".split("
 
 const HTTP_START = /^https?:\/\//i;
 
-// Internal helper returning host alongside classified fields to avoid parsing URL twice in parseGrab.
-function classifyParsed(raw) {
+const bareHost = (h) => (h.startsWith("www.") ? h.slice(4) : h);
+const lastSegment = (u) => u.pathname.slice(u.pathname.lastIndexOf("/") + 1);
+
+// The readable name in the last part of a link's path, and its extension or "".
+// An extension has a letter in it, so "/v1.2" is not a file.
+function fileName(seg) {
+  let name = seg;
+  try {
+    name = decodeURIComponent(seg);
+  } catch {}
+  const ext = path.extname(name).slice(1).toLowerCase();
+  return { name, ext: /^(?=.*[a-z])[a-z0-9]{1,8}$/.test(ext) ? ext : "" };
+}
+
+// The name, type and host of a link to a file, or null for a page, a link with no file name, or another scheme.
+function classify(raw) {
   if (typeof raw !== "string" || !HTTP_START.test(raw)) return null;
   let u;
   try {
@@ -29,39 +43,12 @@ function classifyParsed(raw) {
   } catch {
     return null;
   }
-  if (u.protocol !== "https:" && u.protocol !== "http:") return null;
-  const pn = u.pathname;
-  const slash = pn.lastIndexOf("/");
-  const seg = slash >= 0 ? pn.slice(slash + 1) : pn;
-  if (!seg || seg.indexOf(".") < 0) return null;
-  let name;
-  if (seg.includes("%")) {
-    try {
-      name = decodeURIComponent(seg);
-    } catch {
-      name = seg;
-    }
-  } else {
-    name = seg;
-  }
-  const ext = path.extname(name).slice(1).toLowerCase();
-  // An extension has a letter in it, so "/v1.2" is not a file.
-  if (!ext || ext.length > 8 || !/[a-z]/.test(ext) || !/^[a-z0-9]+$/.test(ext) || PAGES.has(ext)) return null;
+  const seg = lastSegment(u);
+  if (!seg.includes(".")) return null;
+  const { name, ext } = fileName(seg);
+  if (!ext || PAGES.has(ext)) return null;
   u.hash = "";
-  const hostname = u.hostname;
-  return {
-    url: u.href,
-    name,
-    ext,
-    type: TYPE_OF.get(ext) || "other",
-    host: hostname.startsWith("www.") ? hostname.slice(4) : hostname,
-  };
-}
-
-// The name and type of a link to a file, or null for a page, a link with no file name, or another scheme.
-function classify(raw) {
-  const c = classifyParsed(raw);
-  return c ? { url: c.url, name: c.name, ext: c.ext, type: c.type } : null;
+  return { url: u.href, name, ext, type: TYPE_OF.get(ext) || "other", host: bareHost(u.hostname) };
 }
 
 // page: { url, title }, links: [{ url, text }] as the extension collected them, in page order.
@@ -74,7 +61,7 @@ function parseGrab(page, links) {
     for (let i = 0; i < links.length; i++) {
       if (entries.length >= MAX_LINKS) break;
       const l = links[i];
-      const c = classifyParsed(String(l?.url || ""));
+      const c = classify(String(l?.url || ""));
       if (!c || seen.has(c.url)) continue;
       seen.add(c.url);
       const text = String(l.text || "").replace(/\s+/g, " ").trim().slice(0, 200);
@@ -84,8 +71,7 @@ function parseGrab(page, links) {
   }
   let site = "";
   try {
-    const h = new URL(String(page?.url || "")).hostname;
-    site = h.startsWith("www.") ? h.slice(4) : h;
+    site = bareHost(new URL(String(page?.url || "")).hostname);
   } catch {}
   const types = [];
   for (let i = 0; i < TYPES.length; i++) {
@@ -107,8 +93,8 @@ function parseGrab(page, links) {
 const URL_START = /https?:\/\//gi;
 const INSIDE_URL = /[=&?/%]/;
 const URL_STOP = /[\s<>"'`。、！？，；：「」『』【】《》〈〉（）]/;
-const TRAILING = ".,;:!?*([{。、！？，；：";
-const CLOSING = { ")": "(", "]": "[", "}": "{", "）": "（", "」": "「", "』": "『", "】": "【", "》": "《", "〉": "〈" };
+const TRAILING = ".,;:!?*([{";
+const CLOSING = { ")": "(", "]": "[", "}": "{" };
 const count = (s, c) => s.split(c).length - 1;
 
 // Drops what a sentence, a list or Markdown puts after a link: a full stop, a comma, or a bracket
@@ -141,7 +127,6 @@ function extractUrls(text) {
     } catch {
       continue;
     }
-    if ((u.protocol !== "https:" && u.protocol !== "http:") || !u.hostname) continue;
     u.hash = "";
     if (seen.has(u.href)) continue;
     seen.add(u.href);
@@ -149,8 +134,6 @@ function extractUrls(text) {
   }
   return out;
 }
-
-const bareHost = (h) => (h.startsWith("www.") ? h.slice(4) : h);
 
 // What the paste picker shows for one link: a YouTube video, or any other link, taken as a file.
 // A link without a file name or extension stays in, since the user pasted it on purpose.
@@ -164,15 +147,10 @@ function pasteEntry(url, id) {
       ext: "yt", videoId, thumbnail: `https://i.ytimg.com/vi/${videoId}/mqdefault.jpg`,
     };
   }
-  const seg = u.pathname.slice(u.pathname.lastIndexOf("/") + 1);
-  let name = seg;
-  try {
-    name = decodeURIComponent(seg);
-  } catch {}
-  const ext = path.extname(name).slice(1).toLowerCase();
+  const { name, ext } = fileName(lastSegment(u));
   return {
     id, kind: "file", url: u.href, name: name || host + (u.pathname === "/" ? "" : u.pathname) + u.search, host,
-    ext: ext.length <= 8 && /^[a-z0-9]+$/.test(ext) && /[a-z]/.test(ext) ? ext : "", videoId: "", thumbnail: "",
+    ext, videoId: "", thumbnail: "",
   };
 }
 

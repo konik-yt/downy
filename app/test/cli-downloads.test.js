@@ -3,7 +3,8 @@ const assert = require("node:assert/strict");
 const fs = require("fs");
 const path = require("path");
 const { EXIT } = require("../src/cli/errors");
-const { sha256, parseSingleJson, startHarness } = require("./cli-helpers");
+const { sha256 } = require("./helpers");
+const { parseSingleJson, startHarness } = require("./cli-helpers");
 
 test("downy add --wait --json downloads with Range support and matching SHA-256", async (t) => {
   const { root, fixtures, runCli } = await startHarness(t);
@@ -41,22 +42,12 @@ test("downy add --wait --json downloads with Range support and matching SHA-256"
 
   const fileBytes = fs.readFileSync(json.path);
   assert.equal(sha256(fileBytes), fixtures.fastHash);
-  assert.ok(fixtures.rangesFor("/fast.bin").length >= 1, "Expected Range requests for /fast.bin");
+  assert.ok(fixtures.log.some((r) => r.path === "/fast.bin" && r.range), "Expected Range requests for /fast.bin");
 });
 
 test("auto-JSON when stdout is piped, --no-json override, and list filtering", async (t) => {
-  const { fixtures, runCli } = await startHarness(t);
-
-  const addRes = await runCli([
-    "add",
-    `${fixtures.base}/fast.bin`,
-    "--name",
-    "listed-fast.bin",
-    "--wait",
-    "--json",
-  ]);
-  assert.equal(addRes.code, EXIT.OK, addRes.stderr);
-  const added = parseSingleJson(addRes.stdout);
+  const { runCli, add } = await startHarness(t);
+  const added = await add("fast.bin", "--name", "listed-fast.bin", "--wait");
 
   const listAuto = await runCli(["list"]);
   assert.equal(listAuto.code, EXIT.OK, listAuto.stderr);
@@ -98,53 +89,27 @@ test("auto-JSON when stdout is piped, --no-json override, and list filtering", a
 });
 
 test("pause, resume, and wait complete a slow download with matching SHA-256", async (t) => {
-  const { fixtures, runCli } = await startHarness(t);
+  const { fixtures, runCli, add, status, downloading } = await startHarness(t);
+  const { id } = await add("slow.bin", "--connections", "2");
+  await downloading(id);
 
-  const addRes = await runCli([
-    "add",
-    `${fixtures.base}/slow.bin`,
-    "--connections",
-    "2",
-    "--limit",
-    "128K",
-    "--json",
-  ]);
-  assert.equal(addRes.code, EXIT.OK, addRes.stderr);
-  const added = parseSingleJson(addRes.stdout);
-
-  let current = added;
-  const deadline = Date.now() + 10000;
-  while (Date.now() < deadline) {
-    const stRes = await runCli(["status", added.id, "--json"]);
-    assert.equal(stRes.code, EXIT.OK, stRes.stderr);
-    current = parseSingleJson(stRes.stdout);
-    if (current.state === "downloading" && current.bytesDone > 0) break;
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  assert.equal(current.state, "downloading", `Expected downloading state, got ${current.state}`);
-
-  const pauseRes = await runCli(["pause", added.id, "--json"]);
+  const pauseRes = await runCli(["pause", id, "--json"]);
   assert.equal(pauseRes.code, EXIT.OK, pauseRes.stderr);
-  const paused = parseSingleJson(pauseRes.stdout);
-  assert.equal(paused.state, "paused");
+  assert.equal(parseSingleJson(pauseRes.stdout).state, "paused");
+  assert.equal((await status(id)).state, "paused");
 
-  const statusPausedRes = await runCli(["status", added.id, "--json"]);
-  assert.equal(statusPausedRes.code, EXIT.OK, statusPausedRes.stderr);
-  assert.equal(parseSingleJson(statusPausedRes.stdout).state, "paused");
-
-  const resumeRes = await runCli(["resume", added.id, "--json"]);
+  fixtures.release("/slow.bin");
+  const resumeRes = await runCli(["resume", id, "--json"]);
   assert.equal(resumeRes.code, EXIT.OK, resumeRes.stderr);
-  const resumed = parseSingleJson(resumeRes.stdout);
-  assert.equal(resumed.id, added.id);
+  assert.equal(parseSingleJson(resumeRes.stdout).id, id);
 
-  const waitRes = await runCli(["wait", added.id, "--timeout", "30", "--json"]);
+  const waitRes = await runCli(["wait", id, "--timeout", "30", "--json"]);
   assert.equal(waitRes.code, EXIT.OK, waitRes.stderr);
   const done = parseSingleJson(waitRes.stdout);
   assert.equal(done.state, "done");
   assert.equal(done.bytesDone, fixtures.slowBuf.length);
 
   assert.equal(sha256(fs.readFileSync(done.path)), fixtures.slowHash);
-  const slowRanges = fixtures.rangesFor("/slow.bin");
-  assert.ok(slowRanges.length >= 2, `Expected multiple Range requests for /slow.bin, got ${slowRanges.join(", ")}`);
-  assert.ok(slowRanges.some((r) => !r.startsWith("bytes=0-")), `Expected a non-zero Range resume header, got ${slowRanges.join(", ")}`);
+  const ranges = fixtures.log.filter((r) => r.path === "/slow.bin").map((r) => r.range);
+  assert.ok(ranges.some((r) => !r.startsWith("bytes=0-")), `Expected a non-zero Range resume header, got ${ranges.join(", ")}`);
 });

@@ -7,8 +7,8 @@ window.stripExt = (t) => t.replace(/\.[a-z0-9]{1,8}$/i, "");
 // Returns the name and where each file's own part of its name starts.
 window.batchName = (list) => {
   const n = list.length;
-  const fallback = { label: `Batch of ${n}`, cut: 0, named: false };
-  if (n < 2) return n ? { label: window.stripExt(list[0].title), cut: 0, named: true } : fallback;
+  const fallback = { label: `Batch of ${n}`, cut: 0 };
+  if (n < 2) return n ? { label: window.stripExt(list[0].title), cut: 0 } : fallback;
   const names = list.map((d) => window.stripExt(d.title));
   let p = names[0];
   for (const x of names) {
@@ -26,5 +26,5 @@ window.batchName = (list) => {
   if (label.length < 3) return fallback;
   // The file's own part starts after the last separator before the names differ: "part01.rar".
   const m = /^.*[\s._-]/.exec(p);
-  return { label, cut: m ? m[0].length : 0, named: true };
+  return { label, cut: m ? m[0].length : 0 };
 };

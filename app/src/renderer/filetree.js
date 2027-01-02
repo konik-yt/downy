@@ -9,7 +9,6 @@ const fileTreeByName = new Intl.Collator(undefined, { numeric: true, sensitivity
 window.fileTree = (files, { size, onChange }) => {
   const OPEN_ALL = 200; // with more files than this, folders start closed
   const FILTER_FROM = 12;
-  const byName = fileTreeByName;
   const picked = new Set();
   for (let i = 0; i < files.length; i++) if (!files[i].why) picked.add(files[i].i);
 
@@ -26,8 +25,8 @@ window.fileTree = (files, { size, onChange }) => {
   }
   // Folders first, each list by name the way Explorer sorts it.
   (function sort(node) {
-    node.folders = new Map([...node.folders].sort(([a], [b]) => byName(a, b)));
-    node.files.sort((a, b) => byName(a.leaf, b.leaf));
+    node.folders = new Map([...node.folders].sort(([a], [b]) => fileTreeByName(a, b)));
+    node.files.sort((a, b) => fileTreeByName(a.leaf, b.leaf));
     for (const sub of node.folders.values()) {
       // A folder that only wraps the next one, like "project-1.0/", starts open.
       sub.open = files.length <= OPEN_ALL || (node.folders.size === 1 && !node.files.length);
@@ -57,12 +56,6 @@ window.fileTree = (files, { size, onChange }) => {
     return out;
   };
 
-  const el = (tag, cls, text) => {
-    const e = document.createElement(tag);
-    if (cls) e.className = cls;
-    if (text != null) e.textContent = text;
-    return e;
-  };
   const wrap = el("div", "ft");
   const filter = el("input", "ft-filter");
   filter.type = "search";
@@ -97,6 +90,7 @@ window.fileTree = (files, { size, onChange }) => {
     open.type = "button";
     open.append(el("span", "ft-arrow"), el("span", "ft-text", node.name));
     open.onclick = () => {
+      if (filter.value.trim()) return; // a filter keeps every folder it shows open
       node.open = !node.open;
       draw();
     };
@@ -118,8 +112,8 @@ window.fileTree = (files, { size, onChange }) => {
     row.setAttribute("role", "treeitem");
     row.style.setProperty("--depth", f.depth);
     const b = box(row);
-    const name = el("span", "ft-name", null);
-    name.append(el("span", "ft-arrow none"), el("span", "ft-text", f.leaf));
+    const name = el("span", "ft-name");
+    name.append(el("span", "ft-arrow"), el("span", "ft-text", f.leaf));
     name.title = f.name;
     row.append(name, el("span", "ft-size", f.why || size(f.size)));
     if (f.why) {
@@ -216,6 +210,7 @@ window.fileTree = (files, { size, onChange }) => {
     if (e.key === "Escape" && filter.value) {
       e.preventDefault();
       e.stopPropagation();
+      clearTimeout(wait);
       filter.value = "";
       draw();
     }

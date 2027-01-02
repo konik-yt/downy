@@ -8,10 +8,10 @@ const path = require("path");
 const zlib = require("zlib");
 const { Readable, Transform } = require("stream");
 const { pipeline } = require("stream/promises");
+const { headersFor } = require("./segmented");
 
-const SIG = { end: 0x06054b50, end64: 0x06064b50, locator64: 0x07064b50, central: 0x02014b50, local: 0x04034b50 };
+const SIG = { end64: 0x06064b50, locator64: 0x07064b50, central: 0x02014b50, local: 0x04034b50 };
 const END_SIG = Buffer.from([0x50, 0x4b, 0x05, 0x06]);
-const EMPTY_BUF = Buffer.alloc(0);
 const END_SIZE = 22;
 const MAX_COMMENT = 0xffff;
 const MAX_DIRECTORY = 64 * 1024 * 1024;
@@ -40,7 +40,6 @@ const CP437 =
   "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐" +
   "└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■ ";
 const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
-const looseUtf8 = new TextDecoder("utf-8");
 
 function isAscii(bytes) {
   for (let i = 0; i < bytes.length; i++) {
@@ -50,8 +49,8 @@ function isAscii(bytes) {
 }
 
 function decodeName(bytes, utf8) {
-  if (utf8) return Buffer.isBuffer(bytes) ? bytes.toString("utf8") : looseUtf8.decode(bytes);
-  if (isAscii(bytes)) return Buffer.isBuffer(bytes) ? bytes.toString("latin1") : strictUtf8.decode(bytes);
+  if (utf8) return bytes.toString("utf8");
+  if (isAscii(bytes)) return bytes.toString("latin1");
   try {
     return strictUtf8.decode(bytes);
   } catch {
@@ -66,16 +65,21 @@ function decodeName(bytes, utf8) {
 
 // ------------------------------------------------------------ directory
 
-// The end of central directory record sits in the last 22 bytes plus a comment of up to 64 KB.
+// The end of central directory record sits in the last 22 bytes plus a comment of up to 64 KB. The
+// comment can hold the signature too, so the record whose comment ends with the file wins. Without
+// one, the last record that fits does, since some archives have stray bytes after them.
 function findEnd(tail) {
   let at = tail.length - END_SIZE;
+  let fits = -1;
   while (at >= 0) {
     at = tail.lastIndexOf(END_SIG, at);
-    if (at < 0) return -1;
-    if (at + END_SIZE + tail.readUInt16LE(at + 20) <= tail.length) return at;
+    if (at < 0) break;
+    const end = at + END_SIZE + tail.readUInt16LE(at + 20);
+    if (end === tail.length) return at;
+    if (end < tail.length && fits < 0) fits = at;
     at--;
   }
-  return -1;
+  return fits;
 }
 
 // The ZIP64 extra field holds the real sizes and offset for each value the record set to all ones.
@@ -115,8 +119,7 @@ function parseCentral(cd, count, cdOffset) {
     const commentLen = cd.readUInt16LE(p + 32);
     const next = p + 46 + nameLen + extraLen + commentLen;
     if (next > cd.length) throw damaged();
-    const disk = cd.readUInt16LE(p + 34);
-    if (disk !== 0 && disk !== 0xffff) throw new Error("ZIP archives split over several files are not supported");
+    if (onOtherDisk(cd.readUInt16LE(p + 34))) throw new Error("ZIP archives split over several files are not supported");
     const name = decodeName(cd.subarray(p + 46, p + 46 + nameLen), flags & FLAG_UTF8);
     const lastCh = name.length ? name.charCodeAt(name.length - 1) : 0;
     const entry = {
@@ -139,6 +142,9 @@ function parseCentral(cd, count, cdOffset) {
   return entries;
 }
 
+// All ones means that a ZIP64 record holds the real number.
+const onOtherDisk = (disk) => disk !== 0 && disk !== 0xffff;
+
 // read(start, length) returns those bytes of the archive. Returns the Directory:
 // { entries, cdOffset, cdSize }.
 async function directoryOf(read, size) {
@@ -149,7 +155,7 @@ async function directoryOf(read, size) {
 
   const at = findEnd(tail);
   if (at < 0) throw new Error("This is not a ZIP archive");
-  if (tail.readUInt16LE(at + 4) !== 0 || tail.readUInt16LE(at + 6) !== 0) throw new Error("ZIP archives split over several files are not supported");
+  if (onOtherDisk(tail.readUInt16LE(at + 4)) || onOtherDisk(tail.readUInt16LE(at + 6))) throw new Error("ZIP archives split over several files are not supported");
   let count = tail.readUInt16LE(at + 10);
   let cdSize = tail.readUInt32LE(at + 12);
   let cdOffset = tail.readUInt32LE(at + 16);
@@ -178,9 +184,7 @@ async function directoryOf(read, size) {
 }
 
 async function fetchRange(st, start, len, signal) {
-  const headers = { ...st.headers, Range: `bytes=${start}-${start + len - 1}` };
-  delete headers["Accept-Encoding"];
-  const res = await fetch(st.url, { headers, signal });
+  const res = await fetch(st.url, { headers: headersFor(st, `bytes=${start}-${start + len - 1}`), signal });
   if (res.status !== 206 || Number(/bytes (\d+)-/.exec(res.headers.get("content-range") || "")?.[1]) !== start) {
     res.body?.cancel().catch(() => {});
     throw new Error(`The server answered ${res.status} to a range request`);
@@ -188,11 +192,6 @@ async function fetchRange(st, start, len, signal) {
   const buf = Buffer.from(await res.arrayBuffer());
   if (buf.length !== len) throw new Error("The server sent the wrong part of the archive");
   return buf;
-}
-
-// Reads the directory of the remote archive a stream points at. The stream must have its size.
-function readDirectory(st, signal) {
-  return directoryOf((start, len) => fetchRange(st, start, len, signal), st.size);
 }
 
 // --------------------------------------------------------------- choosing
@@ -222,7 +221,8 @@ async function readZip(draft, mime) {
   if (!isZipDraft(draft, mime) || !st.ranges || !st.size) return null;
   try {
     const stream = draft.cookies ? { ...st, headers: { ...st.headers, Cookie: draft.cookies } } : st;
-    const directory = await readDirectory(stream, AbortSignal.timeout(READ_TIMEOUT));
+    const signal = AbortSignal.timeout(READ_TIMEOUT);
+    const directory = await directoryOf((start, len) => fetchRange(stream, start, len, signal), stream.size);
     return directory.entries.filter((e) => !e.dir).length > 1 ? directory : null;
   } catch {
     return null;
@@ -308,42 +308,32 @@ function checker(e) {
   });
 }
 
-async function readExact(fh, buf, length, pos) {
+async function readExact(fh, length, pos) {
+  const buf = Buffer.allocUnsafe(length);
   let off = 0;
   while (off < length) {
     const { bytesRead } = await fh.read(buf, off, length - off, pos + off);
-    if (!bytesRead) break;
+    if (!bytesRead) throw damaged();
     off += bytesRead;
   }
-  return off;
+  return buf;
 }
 
-async function unpack(e, run, file, signal, fh) {
+async function unpack(e, run, file, signal, fh, flag = "wx") {
   if (signal?.aborted) throw signal.reason || Object.assign(new Error("The operation was aborted"), { name: "AbortError" });
   const at = e.offset - run.offset;
+  if (run.size - at < 30) throw new Error(`${e.name} is damaged in the archive`);
   if (e.csize <= DIRECT_MAX && e.size <= DIRECT_MAX) {
     // Read the local header and compressed payload in a single pread when the header fits in 256 bytes.
     const want = Math.min(run.size - at, 30 + 256 + e.csize);
-    if (want < 30) throw new Error(`${e.name} is damaged in the archive`);
-    const chunk = Buffer.allocUnsafe(want);
-    await readExact(fh, chunk, want, at);
+    const chunk = await readExact(fh, want, at);
     if (chunk.readUInt32LE(0) !== SIG.local) throw new Error(`${e.name} is damaged in the archive`);
     const headerLen = 30 + chunk.readUInt16LE(26) + chunk.readUInt16LE(28);
     const start = at + headerLen;
     if (start + e.csize > run.size) throw new Error(`${e.name} is damaged in the archive`);
-    let raw;
-    if (!e.csize) {
-      raw = EMPTY_BUF;
-    } else if (headerLen + e.csize <= want) {
-      raw = chunk.subarray(headerLen, headerLen + e.csize);
-    } else {
-      raw = Buffer.allocUnsafe(e.csize);
-      await readExact(fh, raw, e.csize, start);
-    }
-    let out;
-    if (!e.csize) {
-      out = EMPTY_BUF;
-    } else if (e.method === DEFLATE) {
+    const raw = headerLen + e.csize <= want ? chunk.subarray(headerLen, headerLen + e.csize) : await readExact(fh, e.csize, start);
+    let out = raw;
+    if (e.csize && e.method === DEFLATE) {
       try {
         out = await inflateRawAsync(raw, Math.max(1, e.size));
       } catch (err) {
@@ -352,17 +342,14 @@ async function unpack(e, run, file, signal, fh) {
         }
         throw err;
       }
-    } else {
-      out = raw;
     }
     if (out.length > e.size) throw new Error(`${e.name} is damaged in the archive: it is bigger than the archive says`);
     if (out.length < e.size) throw new Error(`${e.name} is damaged in the archive: it is smaller than the archive says`);
     if (zlib.crc32(out) !== e.crc) throw new Error(`${e.name} is damaged in the archive: its checksum does not match`);
-    await fs.promises.writeFile(file, out, { flag: "wx", signal });
+    await fs.promises.writeFile(file, out, { flag, signal });
     return;
   }
-  const head = Buffer.allocUnsafe(30);
-  await readExact(fh, head, 30, at);
+  const head = await readExact(fh, 30, at);
   if (head.readUInt32LE(0) !== SIG.local) throw new Error(`${e.name} is damaged in the archive`);
   // The local header's extra field can differ in length from the one in the directory.
   const start = at + 30 + head.readUInt16LE(26) + head.readUInt16LE(28);
@@ -370,7 +357,7 @@ async function unpack(e, run, file, signal, fh) {
   const steps = e.csize
     ? [fs.createReadStream(run.path, { start, end: start + e.csize - 1, highWaterMark: 256 * 1024 }), ...(e.method === DEFLATE ? [zlib.createInflateRaw()] : [])]
     : [Readable.from([])];
-  await pipeline([...steps, checker(e), fs.createWriteStream(file, { flags: "wx", highWaterMark: 256 * 1024 })], { signal });
+  await pipeline([...steps, checker(e), fs.createWriteStream(file, { flags: flag, highWaterMark: 256 * 1024 })], { signal });
 }
 
 // Unpacks a zip job's entries from its downloaded runs into dir and returns where they went:
@@ -404,6 +391,14 @@ async function extract(j, { dir, signal, place }) {
     fs.mkdirSync(d, { recursive: true });
     createdDirs.add(d);
   };
+  // Where an entry goes, in a folder that exists. The answer depends on what is on disk at the time.
+  const prepare = (raw, e) => {
+    const file = place.unique(raw);
+    const rel = path.relative(root, file);
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) throw new Error(`${e.name} would land outside the folder`);
+    ensureDir(path.dirname(file));
+    return file;
+  };
   let singleFile = "";
   try {
     // Open each run file once for the entire extraction instead of twice per entry.
@@ -430,25 +425,18 @@ async function extract(j, { dir, signal, place }) {
     if (hasCollision) {
       for (let k = 0; k < entries.length; k++) {
         const e = entries[k];
-        const file = place.unique(rawTargets[k]);
-        if (single) singleFile = file;
-        const rel = path.relative(root, file);
-        if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) throw new Error(`${e.name} would land outside the folder`);
-        ensureDir(path.dirname(file));
+        const file = prepare(rawTargets[k], e);
+        if (single) {
+          // Creating the file now fails if another program took the name, before the cleanup below counts it as ours.
+          fs.closeSync(fs.openSync(file, "wx"));
+          singleFile = file;
+        }
         const run = runOf(e);
-        await unpack(e, run, file, signal, handles.get(run.path));
+        await unpack(e, run, file, signal, handles.get(run.path), single ? "w" : "wx");
         place.mark(file);
       }
     } else {
-      const files = new Array(entries.length);
-      for (let k = 0; k < entries.length; k++) {
-        const e = entries[k];
-        const file = place.unique(rawTargets[k]);
-        const rel = path.relative(root, file);
-        if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) throw new Error(`${e.name} would land outside the folder`);
-        ensureDir(path.dirname(file));
-        files[k] = file;
-      }
+      const files = entries.map((e, k) => prepare(rawTargets[k], e));
       const ctrl = new AbortController();
       const onAbort = () => ctrl.abort(signal.reason);
       if (signal?.aborted) ctrl.abort(signal.reason);
@@ -480,8 +468,6 @@ async function extract(j, { dir, signal, place }) {
       for (let k = 0; k < files.length; k++) place.mark(files[k]);
     }
   } catch (err) {
-    for (const fh of handles.values()) await fh.close().catch(() => {});
-    handles.clear();
     // The file or folder was new, so this removes nothing the user had.
     if (!single) fs.rmSync(root, { recursive: true, force: true });
     else if (singleFile) fs.rmSync(singleFile, { force: true });
@@ -492,4 +478,4 @@ async function extract(j, { dir, signal, place }) {
   return single ? singleFile : root;
 }
 
-module.exports = { directoryOf, readDirectory, planRuns, readZip, zipView, chooseEntries, entryParts, extract, decodeName };
+module.exports = { directoryOf, planRuns, readZip, zipView, chooseEntries, entryParts, extract };

@@ -34,7 +34,7 @@
         classObserver.observe(v.player, { attributes: true, attributeFilter: ["class"] });
       }
       overlay.attach(v, v.player);
-    } else if (overlay.host.isConnected) {
+    } else if (overlay.video) {
       overlay.detach();
       classObserver.disconnect();
     }

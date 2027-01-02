@@ -3,7 +3,6 @@ const path = require("path");
 const { EventEmitter } = require("events");
 
 const COUNTDOWN_MS = 60_000;
-const MAX_INTERVAL_MS = 2_147_483_647;
 const DEFAULTS = {
   start: "02:00",
   stop: "",
@@ -60,6 +59,7 @@ class Scheduler extends EventEmitter {
     this.manager = manager;
     this.power = power;
     this.now = now;
+    this.every = every;
     this.countdown = null;
     this._countdownTimer = null;
     this._timer = null;
@@ -69,13 +69,13 @@ class Scheduler extends EventEmitter {
     this.state = loaded.state;
     if (loaded.needsSave) this._save();
     this._lastView = this._view(this.now());
+  }
 
+  // Call it once "change" has a listener. The first tick can start a countdown, and the user has to see it.
+  start() {
     this.tick();
-
-    if (Number.isFinite(every) && every > 0) {
-      this._timer = setInterval(() => this.tick(), Math.min(every, MAX_INTERVAL_MS));
-      this._timer.unref?.();
-    }
+    this._timer = setInterval(() => this.tick(), this.every);
+    this._timer.unref();
   }
 
   _load(t) {
@@ -103,7 +103,7 @@ class Scheduler extends EventEmitter {
     fs.renameSync(tmp, this.file);
   }
 
-  _view(t = this.now()) {
+  _view(t) {
     return {
       start: this.state.start,
       stop: this.state.stop,
@@ -155,7 +155,7 @@ class Scheduler extends EventEmitter {
       this._countdownTimer = null;
       this.countdown = null;
       this._emitIfChanged(this.now());
-      if (action === "sleep" || action === "shutdown") this.power?.[action]?.();
+      this.power[action]();
     }, COUNTDOWN_MS);
   }
 
@@ -204,7 +204,7 @@ class Scheduler extends EventEmitter {
     }
 
     if (this.state.run) {
-      const released = this.manager.releaseScheduled() || [];
+      const released = this.manager.releaseScheduled();
       if (released.length) {
         const seen = new Set(this.state.run.ids);
         for (const id of released) {
@@ -222,7 +222,7 @@ class Scheduler extends EventEmitter {
     }
 
     if (this.state.run) {
-      const pending = this.manager.pendingScheduled() || [];
+      const pending = this.manager.pendingScheduled();
       const pendingIds = new Set(pending.map((j) => j.id));
       const anyPending = this.state.run.ids.some((id) => pendingIds.has(id));
       if (!anyPending) {
@@ -267,4 +267,4 @@ class Scheduler extends EventEmitter {
   }
 }
 
-module.exports = { Scheduler, parseHHMM, lastAt, nextAt };
+module.exports = { Scheduler, lastAt, nextAt };

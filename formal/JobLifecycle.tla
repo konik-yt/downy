@@ -28,7 +28,7 @@ CONSTANTS
     \* Each switch puts one mistake back into the model. All are FALSE in the
     \* faithful configs.
     BUG_NO_STOPPING_GUARD,     \* before c6868a3 shutdown() set no this.stopping and schedule() read none
-    BUG_NO_ACTIVE_LIMIT,       \* schedule() without "if (this.activeCount() >= max) break"
+    BUG_NO_ACTIVE_LIMIT,       \* schedule() without "if (active >= max) break"
     BUG_NO_BUSY_CHECK,         \* schedule() without "if (busy.has(j.batch)) continue"
     BUG_KEEP_COOKIE,           \* before 29d0a6d and 9f23943 cleanup() left the browser cookie behind
     BUG_REMOVE_SKIPS_FINISHED, \* before 3ee9309 remove() cleaned up unfinished jobs only and clearFinished() never did
@@ -95,7 +95,7 @@ Units(st, bt) ==
     ELSE Cardinality({j \in Waiting(st) : bt[j] = NoBatch})
          + Cardinality({b \in BatchIds \ Busy(st, bt) : \E j \in Waiting(st) : bt[j] = b})
 
-\* Free slots below max, as "if (this.activeCount() >= max) break" counts them.
+\* Free slots below max, as "if (active >= max) break" counts them.
 Slots(st) ==
     LET n == Cardinality({j \in Jobs : st[j] = "downloading"})
     IN  IF n < MaxActive THEN MaxActive - n ELSE 0

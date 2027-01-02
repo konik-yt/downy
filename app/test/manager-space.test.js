@@ -4,7 +4,7 @@ const fs = require("fs");
 const path = require("path");
 const { once } = require("events");
 const tools = require("../src/main/tools");
-const { fileServer, randomBytes } = require("./helpers");
+const { fileServer, randomBytes, waitFor } = require("./helpers");
 const { manager } = require("./manager-helpers");
 
 const MB = 1024 * 1024;
@@ -72,7 +72,7 @@ test("a resumed download only needs the room its part file does not hold yet", {
   let free = 6 * MB;
   const { m } = manager(t, { freeBytes: async () => free });
   const { id } = await m.addFile({ url: `${base}/a.bin` });
-  while (!m.runtime.get(id)?.bytes) await new Promise((r) => setTimeout(r, 5));
+  await waitFor(() => m.runtime.get(id)?.bytes, "the first bytes arrived");
   const { done } = m.runtime.get(id);
   m.pause(id);
   await done;

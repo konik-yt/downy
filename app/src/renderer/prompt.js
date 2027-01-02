@@ -1,8 +1,6 @@
 // The confirm window. With one download it shows the picture, the name, the format and
 // where it goes. With several, or after "Start a batch", it lists them: they can be
 // reordered, left out, and started one at a time or all together.
-const $ = (id) => document.getElementById(id);
-
 let view = null;
 let optionId = null; // the format of a single video
 let dir = "";
@@ -21,36 +19,13 @@ let clipRun = Promise.resolve(); // the latest check of the range
 let clipSeq = 0;
 let subsFor = null; // request id whose subtitle checkboxes are shown
 let subsPick = new Set(); // ticked subtitle track ids for a single video
+let shownId = null; // request id the single form was last filled for
 
-function size(n) {
-  if (!n) return "";
-  const u = ["B", "KB", "MB", "GB"];
-  let i = 0;
-  while (n >= 1024 && i < 3) {
-    n /= 1024;
-    i++;
-  }
-  return (i < 2 ? n.toFixed(0) : n.toFixed(1)) + " " + u[i];
-}
-
-function el(tag, cls, text) {
-  const e = document.createElement(tag);
-  if (cls) e.className = cls;
-  if (text != null) e.textContent = text;
-  return e;
-}
-
-// "Clip (1080p).mp4" -> ["Clip (1080p)", ".mp4"]
-function splitExt(name) {
-  const m = /^(.*?)(\.[a-z0-9]{1,8})?$/i.exec(name);
-  return [m[1], m[2] || ""];
-}
+const size = (n) => (n ? formatSize(n) : "");
 
 // Keeps the start and the end of a long name, where files in a batch differ: "Detroit_Become…part01.rar".
-function middle(text, max = 34) {
-  if (text.length <= max) return text;
-  const tail = Math.min(14, Math.floor(max / 2.5));
-  return text.slice(0, max - tail - 1) + "…" + text.slice(-tail);
+function middle(text) {
+  return text.length <= 34 ? text : `${text.slice(0, 20)}…${text.slice(-13)}`;
 }
 
 // A folder inside the download folder goes by its short name, like YouTube\1080p.
@@ -65,7 +40,6 @@ const isGroup = () => view.collecting || view.entries.length > 1;
 const single = () => view.entries[0];
 const optionOf = (e, id) => e.options?.find((o) => o.id === id) || null;
 const entrySize = (e) => (e.kind === "file" ? e.size || 0 : optionOf(e, formats[e.id] || e.optionId)?.size || 0);
-const sorted = () => order.map((id) => view.entries.find((e) => e.id === id)).filter(Boolean);
 // The short name of a format on its tile: 1080p, 4K, MP3.
 const tileName = (o) => (o.kind !== "video" ? o.folder || o.kind.toUpperCase() : o.folder === "2160p" ? "4K" : o.folder);
 
@@ -80,9 +54,9 @@ function applySingle() {
     if (!nameEdited) $("name").value = t.name;
     $("ext").textContent = "";
   } else {
-    const [base, ext] = splitExt(t.name);
+    const base = window.stripExt(t.name);
     if (!nameEdited) $("name").value = base;
-    $("ext").textContent = ext;
+    $("ext").textContent = t.name.slice(base.length);
   }
   $("sub").textContent = [e.site, e.kind === "file" ? size(e.size) : ""].filter(Boolean).join(", ");
   for (const b of $("tiles").children) {
@@ -94,40 +68,17 @@ function applySingle() {
   showDir();
 }
 
-function paintSubs(e) {
-  const names = (e.subtitles || []).filter((t) => subsPick.has(t.id)).map((t) => (t.auto ? `${t.name} (auto)` : t.name));
-  $("subsLabel").replaceChildren("Subtitles: ", el("b", "", names.length ? names.join(", ") : "None"));
-}
-
 function renderSubs(e) {
   if (subsFor === e.id) return;
   subsFor = e.id;
   subsPick = new Set(e.subtitlePick || []);
-  const rows = [];
-  let autoShown = false;
-  for (const t of e.subtitles || []) {
-    if (t.auto && !autoShown) {
-      autoShown = true;
-      rows.push(el("div", "subs-group", "Auto-generated"));
-    }
-    const row = el("label", "subs-item");
-    const cb = el("input");
-    cb.type = "checkbox";
-    cb.checked = subsPick.has(t.id);
-    cb.onchange = () => {
-      if (cb.checked) subsPick.add(t.id);
-      else subsPick.delete(t.id);
-      paintSubs(e);
-    };
-    row.append(cb, el("span", "", t.name));
-    rows.push(row);
-  }
-  $("subsList").replaceChildren(...rows);
-  paintSubs(e);
+  fillSubs(e.subtitles || [], subsPick, $("subsLabel"), $("subsList"));
 }
 
 function renderSingle() {
   const e = single();
+  if (e.id !== shownId) closeEdits();
+  shownId = e.id;
   optionId ??= e.optionId;
   document.title = `Download ${e.title}`;
   $("title").textContent = e.title;
@@ -167,6 +118,16 @@ function renderSingle() {
   if (e.kind === "video") renderSubs(e);
   $("choose").hidden = !e.zip;
   showPicked();
+}
+
+// When rows are left out, the window can come back to one file that is not the one it opened with.
+// The typed name and the ZIP tree belong to the first file, so they go.
+function closeEdits() {
+  if (!$("zipBox").hidden) toggleFiles();
+  if (!$("nameRow").hidden) toggleRename();
+  tree = null;
+  $("zipBox").replaceChildren();
+  showError("");
 }
 
 // Says so when Downy already has this link, video or file, with a button to it. The download still works.
@@ -279,7 +240,7 @@ function renderGroup() {
   // Rows keep the order the user made. New arrivals go to the end.
   order = order.filter((id) => view.entries.some((e) => e.id === id));
   for (const e of view.entries) if (!order.includes(e.id)) order.push(e.id);
-  const entries = sorted();
+  const entries = order.map((id) => view.entries.find((e) => e.id === id));
   const n = entries.length;
   const sites = new Set(entries.map((e) => e.site));
   let title;
@@ -436,11 +397,14 @@ function showDir() {
   }
   // Several downloads go where Downy sorts them: files in Downloads, videos by format.
   const videos = view.entries.some((e) => e.kind === "video");
-  const filesDir = view.dir || (view.root ? `${view.root.replace(/[\\/]+$/, "")}\\Downloads` : "");
-  if (view.entries.every((e) => e.kind === "video")) box.append("Saves to ", el("b", "", "YouTube"), ", in a folder per format");
-  else if (videos) box.append("Saves files to ", el("b", "", shortDir(filesDir) || "Downloads"), ", videos to ", el("b", "", "YouTube"));
-  else box.append("Saves to ", el("b", "", shortDir(filesDir) || "Downloads"));
+  const root = view.root.replace(/[\\/]+$/, "");
+  const filesDir = view.dir || (root && `${root}\\Downloads`);
   box.title = filesDir;
+  if (view.entries.every((e) => e.kind === "video")) {
+    box.append("Saves to ", el("b", "", "YouTube"), ", in a folder per format");
+    box.title = root && `${root}\\YouTube`;
+  } else if (videos) box.append("Saves files to ", el("b", "", shortDir(filesDir) || "Downloads"), ", videos to ", el("b", "", "YouTube"));
+  else box.append("Saves to ", el("b", "", shortDir(filesDir) || "Downloads"));
 }
 
 function showError(text) {
@@ -461,28 +425,15 @@ function update(next) {
     if (!wasGroup) seen.add(single()?.id); // the first file was already on screen
     renderGroup();
   } else {
-    $("goText").textContent = "Download";
     $("go").dataset.icon = "arrowDown";
     paintIcons($("go").parentElement);
     renderSingle();
   }
 }
 
-function formatScheduleStart(s) {
-  if (!s) return "";
-  let ts = s.next;
-  if (!Number.isFinite(ts) && typeof s.start === "string") {
-    const [h, m] = s.start.split(":").map(Number);
-    const d = new Date();
-    d.setHours(h || 0, m || 0, 0, 0);
-    ts = d.getTime();
-  }
-  return Number.isFinite(ts) ? new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
-}
-
 function applyScheduleLabel(s) {
-  const time = formatScheduleStart(s);
-  const label = time ? `Add to the schedule. Starts at ${time}` : "Add to the schedule";
+  const at = new Date(s.next).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const label = `Add to the schedule. Starts ${s.running ? "now" : `at ${at}`}`;
   $("schedule").title = label;
   $("schedule").setAttribute("aria-label", label);
 }
@@ -538,7 +489,7 @@ function fit() {
   downy.onPrompt(update);
   downy.onSchedule(applyScheduleLabel);
   downy.getSchedule().then((r) => {
-    if (r.ok && r.data) applyScheduleLabel(r.data);
+    if (r.ok) applyScheduleLabel(r.data);
   });
 
   $("name").addEventListener("input", () => (nameEdited = true));

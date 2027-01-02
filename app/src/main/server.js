@@ -6,6 +6,7 @@ const { isHttpUrl, playlistUrl, buildOptions, publicOptions } = require("./forma
 const { LIMITS } = require("./settings");
 const { testVar } = require("./dev");
 const { parseGrab } = require("./grab");
+const { cleanName } = require("./manager");
 
 const HOST = "127.0.0.1";
 const PORT = Number(testVar("DOWNY_PORT") || 9614);
@@ -20,12 +21,6 @@ const waitRuntime = (rt, ms = 5000) => {
       timer = setTimeout(resolve, ms);
     }),
   ]).finally(() => clearTimeout(timer));
-};
-
-const publicJob = (manager, j) => {
-  if (typeof manager._publicCached === "function") return manager._publicCached(j);
-  if (typeof manager.public === "function") return manager.public(j);
-  return j;
 };
 
 function startServer({ manager, cache, settings, tools, prompts, actions, token, extensionVersion }) {
@@ -60,9 +55,9 @@ function startServer({ manager, cache, settings, tools, prompts, actions, token,
     res.end(body);
   };
 
-  // Resolves null when the body is too big or the request breaks off.
+  // Resolves null when the body is too big or the request breaks off. An empty body counts as {}.
   // Buffers are joined before decoding so a character split across chunks stays whole.
-  const readBody = (req) => new Promise((resolve) => {
+  const readBody = (req) => new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
     let settled = false;
@@ -81,14 +76,15 @@ function startServer({ manager, cache, settings, tools, prompts, actions, token,
     req.on("end", () => {
       try {
         const v = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
-        done(v && typeof v === "object" ? v : {});
-      } catch {
-        done({});
-      }
+        if (v && typeof v === "object" && !Array.isArray(v)) return done(v);
+      } catch {}
+      reject(new Error("The request body must be a JSON object"));
     });
     req.on("close", () => done(null));
     req.on("error", () => done(null));
   });
+
+  const notFound = (req, res, id) => send(req, res, 404, { error: `Download not found: ${id}`, code: "NOT_FOUND" });
 
   const server = http.createServer(async (req, res) => {
     if (!allowed(req)) {
@@ -141,20 +137,13 @@ function startServer({ manager, cache, settings, tools, prompts, actions, token,
         if (pathname === "/api/downloads") {
           const wantId = url.searchParams.get("id");
           if (wantId) {
-            let row = null;
-            if (typeof manager.get === "function") {
-              const j = manager.get(wantId);
-              if (j) row = publicJob(manager, j);
-            } else {
-              row = manager.list().find((d) => d.id === wantId) || null;
-            }
-            return send(req, res, 200, { downloads: row ? [row] : [] });
+            const j = manager.get(wantId);
+            return send(req, res, 200, { downloads: j ? [manager._publicCached(j)] : [] });
           }
           const limParam = url.searchParams.get("limit");
           if (limParam !== null) {
             const limit = Math.max(0, Math.min(1000, Math.floor(Number(limParam) || 0)));
-            const rows = typeof manager.listRecent === "function" ? manager.listRecent(limit) : manager.list().slice(0, limit);
-            return send(req, res, 200, { downloads: rows });
+            return send(req, res, 200, { downloads: manager.listRecent(limit) });
           }
           return send(req, res, 200, { downloads: manager.list() });
         }
@@ -167,6 +156,7 @@ function startServer({ manager, cache, settings, tools, prompts, actions, token,
       }
       const data = await readBody(req);
       if (!data) {
+        if (req.destroyed) return;
         res.writeHead(413, { Connection: "close" });
         return res.end();
       }
@@ -185,9 +175,7 @@ function startServer({ manager, cache, settings, tools, prompts, actions, token,
             custom.dir = data.dir;
           }
           if (data.name !== undefined && data.name !== null && data.name !== "") {
-            // eslint-disable-next-line no-control-regex
-            const cleanedName = typeof data.name === "string" ? data.name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim().replace(/[. ]+$/, "") : "";
-            if (typeof data.name !== "string" || /[\\/]/.test(data.name) || !cleanedName || data.name === "." || data.name === "..") {
+            if (typeof data.name !== "string" || /[\\/]/.test(data.name) || !cleanName(data.name)) {
               return send(req, res, 400, { error: "File name must be a valid name without path separators", code: "INVALID_OPTION" });
             }
             custom.name = data.name;
@@ -219,52 +207,46 @@ function startServer({ manager, cache, settings, tools, prompts, actions, token,
         }
         case "/api/cli/pause": {
           if (data.all === true) {
-            const jobs = manager.jobs instanceof Map ? [...manager.jobs.values()] : manager.list();
-            const targets = jobs.filter((j) => j.status === "queued" || j.status === "downloading");
-            const rts = targets.map((j) => manager.runtime?.get(j.id)).filter(Boolean);
+            const targets = [...manager.jobs.values()].filter((j) => j.status === "queued" || j.status === "downloading");
+            const rts = targets.map((j) => manager.runtime.get(j.id)).filter(Boolean);
             manager.pauseAll();
             await Promise.all(rts.map((rt) => waitRuntime(rt)));
             return send(req, res, 200, { ok: true, action: "pause", all: true, count: targets.length });
           }
-          const j = id.trim() ? manager.get(id) : null;
-          if (!j) return send(req, res, 404, { error: `Download not found: ${id}`, code: "NOT_FOUND" });
-          const rt = manager.runtime?.get(id);
+          const j = manager.get(id);
+          if (!j) return notFound(req, res, id);
+          const rt = manager.runtime.get(id);
           manager.pause(id);
           await waitRuntime(rt);
-          const updated = manager.get(id) || j;
-          return send(req, res, 200, publicJob(manager, updated));
+          return send(req, res, 200, manager._publicCached(j));
         }
         case "/api/cli/resume": {
           if (data.all === true) {
-            const count = manager.jobs instanceof Map
-              ? [...manager.jobs.values()].filter((j) => j.status === "paused").length
-              : manager.list().filter((d) => d.status === "paused").length;
+            const count = [...manager.jobs.values()].filter((j) => j.status === "paused").length;
             manager.resumeAll();
             return send(req, res, 200, { ok: true, action: "resume", all: true, count });
           }
-          const j = id.trim() ? manager.get(id) : null;
-          if (!j) return send(req, res, 404, { error: `Download not found: ${id}`, code: "NOT_FOUND" });
+          const j = manager.get(id);
+          if (!j) return notFound(req, res, id);
           manager.resume(id);
-          const updated = manager.get(id) || j;
-          return send(req, res, 200, publicJob(manager, updated));
+          return send(req, res, 200, manager._publicCached(j));
         }
         case "/api/cli/cancel": {
-          const j = id.trim() ? manager.get(id) : null;
-          if (!j) return send(req, res, 404, { error: `Download not found: ${id}`, code: "NOT_FOUND" });
-          const rt = manager.runtime?.get(id);
+          const j = manager.get(id);
+          if (!j) return notFound(req, res, id);
+          const rt = manager.runtime.get(id);
           manager.cancel(id);
           await waitRuntime(rt);
-          const updated = manager.get(id) || j;
-          return send(req, res, 200, publicJob(manager, updated));
+          return send(req, res, 200, manager._publicCached(j));
         }
         case "/api/cli/remove": {
-          const j = id.trim() ? manager.get(id) : null;
-          if (!j) return send(req, res, 404, { error: `Download not found: ${id}`, code: "NOT_FOUND" });
+          const j = manager.get(id);
+          if (!j) return notFound(req, res, id);
           // manager.remove skips a running download without saying so.
-          if (manager.runtime?.has(id)) {
+          if (manager.runtime.has(id)) {
             return send(req, res, 409, { error: `Download ${id} is still running. Cancel it first.`, code: "DOWNLOAD_ACTIVE" });
           }
-          const removed = publicJob(manager, j);
+          const removed = manager._publicCached(j);
           manager.remove(id);
           return send(req, res, 200, removed);
         }
@@ -273,11 +255,7 @@ function startServer({ manager, cache, settings, tools, prompts, actions, token,
           if (status !== null && status !== "done" && status !== "failed") {
             return send(req, res, 400, { error: "Status must be done or failed", code: "INVALID_OPTION" });
           }
-          // clearFinished does not say how many it removed, so count the matches first.
-          const match = status === "done" ? (s) => s === "done" : status === "failed" ? (s) => s === "error" || s === "cancelled" : (s) => s === "done" || s === "error" || s === "cancelled";
-          const jobs = manager.jobs instanceof Map ? [...manager.jobs.values()] : manager.list();
-          const count = jobs.filter((j) => match(j.status || j.state)).length;
-          manager.clearFinished(status || undefined);
+          const count = manager.clearFinished(status);
           return send(req, res, 200, { ok: true, action: "clear", status, count });
         }
         case "/api/formats": {
@@ -359,8 +337,6 @@ function startServer({ manager, cache, settings, tools, prompts, actions, token,
         case "/api/pause": manager.pause(id); break;
         case "/api/resume": manager.resume(id); break;
         case "/api/cancel": manager.cancel(id); break;
-        case "/api/remove": manager.remove(id); break;
-        case "/api/clear": manager.clearFinished(); break;
         case "/api/open": actions.reveal(id, data.select !== false); break;
         case "/api/show": actions.show(id || null); break;
         default:

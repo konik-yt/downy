@@ -1,15 +1,9 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("fs");
-const os = require("os");
 const path = require("path");
 const { Settings } = require("../src/main/settings");
-
-function tempDir(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "downy-settings-"));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
+const { tempDir } = require("./helpers");
 
 test("a first start uses the defaults and still needs the welcome screen", (t) => {
   const s = new Settings(tempDir(t));
@@ -73,13 +67,15 @@ test("set ignores a theme Downy doesn't have and keeps the current one", (t) => 
 test("set clamps numbers, coerces booleans and drops unknown keys", (t) => {
   const dir = tempDir(t);
   const s = new Settings(dir);
-  const next = s.set({ connections: 100, maxActive: "0", notify: 0, closeToTray: "yes", evil: "x", __proto__: { polluted: true } });
+  // Parsed, because an object literal would set the prototype instead of a key named __proto__.
+  const odd = JSON.parse('{ "evil": "x", "toString": "x", "__proto__": { "polluted": true } }');
+  const next = s.set({ connections: 100, maxActive: "0", notify: 0, closeToTray: "yes", ...odd });
   assert.equal(next.connections, 32);
   assert.equal(next.maxActive, 1);
   assert.equal(next.notify, false);
   assert.equal(next.closeToTray, true);
-  assert.equal("evil" in next, false);
-  assert.equal({}.polluted, undefined);
+  for (const k of ["evil", "toString", "__proto__"]) assert.equal(Object.hasOwn(next, k), false, k);
+  assert.equal(next.polluted, undefined);
   assert.equal(s.set({ connections: 4.6 }).connections, 5);
   assert.equal(s.set({ connections: "lots" }).connections, 5);
 });
@@ -130,4 +126,30 @@ test("set keeps only strings in a list, the newest 20, and ignores anything that
   assert.deepEqual(new Settings(dir).get().subtitleLangs, many.slice(5), "saved to disk");
   assert.deepEqual(s.set({ subtitleLangs: [] }).subtitleLangs, []);
   assert.equal(s.set({ subtitleFiles: 1 }).subtitleFiles, true);
+});
+
+test("a hand-edited file keeps every usable value and repairs the rest", (t) => {
+  const dir = tempDir(t);
+  const saved = {
+    connections: 0, maxActive: "4", speedLimit: null, subtitleLangs: "en", limitUnit: "TB",
+    downloadDir: "D:\\Videos", theme: "ice", notify: false, confirm: false, onboarded: false, fromNewerDowny: { a: 1 },
+  };
+  fs.writeFileSync(path.join(dir, "settings.json"), JSON.stringify(saved));
+  const s = new Settings(dir);
+  const { connections, maxActive, speedLimit, subtitleLangs, limitUnit, ...kept } = s.get();
+  assert.deepEqual({ connections, maxActive, speedLimit, subtitleLangs, limitUnit },
+    { connections: 1, maxActive: 4, speedLimit: 5 * 1024 * 1024, subtitleLangs: [], limitUnit: "MB" });
+  for (const k of ["downloadDir", "theme", "notify", "confirm", "onboarded", "fromNewerDowny"]) assert.deepEqual(kept[k], saved[k], k);
+
+  assert.equal(s.set({ limitUnit: "KB" }).limitUnit, "KB");
+  assert.equal(s.set({ limitUnit: "TB" }).limitUnit, "KB");
+});
+
+test("a settings file that is not an object counts as a first start", (t) => {
+  const dir = tempDir(t);
+  const defaults = new Settings(dir).get();
+  for (const text of ['"abc"', '["x"]', "7", "null"]) {
+    fs.writeFileSync(path.join(dir, "settings.json"), text);
+    assert.deepEqual(new Settings(dir).get(), defaults, text);
+  }
 });

@@ -352,6 +352,6 @@ When a command fails in JSON mode, it writes a JSON object to stderr:
 | --- | --- |
 | `DOWNY_PORT` | Local API port (default `9614`). Overridden by `--port`. |
 | `DOWNY_USER_DATA` | Path to Downy's user data folder where `api-token` is stored (default `%APPDATA%\Downy`). Ignored by installed builds (only applies when running Downy from source). |
-| `DOWNY_APP` | Explicit path to `Downy.exe` to launch when auto-starting. |
+| `DOWNY_APP` | Explicit path to `Downy.exe` to launch when auto-starting. From WSL, give a Windows path here and in `DOWNY_USER_DATA`. |
 | `DOWNY_NO_AUTOSTART` | Set to `1` to disable auto-starting Downy when it is not running. |
 | `DOWNY_START_TIMEOUT_MS` | Milliseconds to wait for an auto-started Downy instance to answer `/api/status` (default `15000`). |
