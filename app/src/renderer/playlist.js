@@ -14,11 +14,17 @@
     const res = await downy.playlist(listUrl);
     if (req !== request || $("url").value !== typed) return;
     if (!res.ok) return setHint(res.error, true, "alert");
-    const { qualities, ...listing } = res.data;
+    const { qualities, subtitleLanguages = [], subtitlePick = [], ...listing } = res.data;
     if (!listing.entries.length) return setHint("This playlist has no videos Downy can download", true, "alert");
     // Videos Downy already has start unticked and say so on their row.
     const have = new Set(listing.have || []);
-    state.picker = { url: listUrl, playlist: listing, qualities, have, picked: new Set(listing.entries.map((e) => e.id).filter((id) => !have.has(id))), quality: "v1080" };
+    const quality = qualities.some((q) => q.id === listing.quality) ? listing.quality : "v1080";
+    const subs = new Set((subtitlePick || []).filter((id) => subtitleLanguages.some((l) => l.id === id)));
+    state.picker = {
+      url: listUrl, playlist: listing, qualities, have,
+      picked: new Set(listing.entries.map((e) => e.id).filter((id) => !have.has(id))),
+      quality, subtitleLanguages, subs,
+    };
     renderPicker();
     defaultHint();
   };
@@ -41,6 +47,12 @@
     cover.referrerPolicy = "no-referrer";
     const head = pickHead(cover, pl.title, [videos(pl.entries.length), pl.channel].filter(Boolean).join(", "));
     const grid = qualityGrid(pk, pk.qualities, "a playlist folder inside YouTube");
+    const isVideoQuality = () => pk.qualities.find((q) => q.id === pk.quality)?.kind === "video";
+    const subs = pk.subtitleLanguages?.length ? window.subsControl(pk.subtitleLanguages, pk.subs) : null;
+    if (subs) subs.hidden = !isVideoQuality();
+    pk.onQuality = () => {
+      if (subs) subs.hidden = !isVideoQuality();
+    };
 
     const { bar, list, actions, go } = checkList(pk, pl.entries, "Videos to download", (row, e) => {
       const title = el("span", "pl-title", e.title);
@@ -50,15 +62,16 @@
         title.title = `${e.title}\nDowny already has this video`;
       }
       row.append(videoThumb(e.thumbnail), title, el("span", "pl-dur", e.duration ? formatTime(e.duration) : ""));
-    }, (n) => (n ? `Download ${videos(n)}` : "Pick videos to download"));
+    }, (n) => (n ? `${state.scheduleMode ? "Schedule" : "Download"} ${videos(n)}` : "Pick videos to download"));
 
     go.onclick = async () => {
       if (!pk.picked.size || pk.busy) return;
       pk.busy = true;
       pk.paint();
       let batch;
+      const pickedSubs = isVideoQuality() && pk.subtitleLanguages?.length ? [...pk.subs] : undefined;
       try {
-        ({ batch } = await call(downy.downloadPlaylist, pk.url, [...pk.picked], pk.quality));
+        ({ batch } = await call(downy.downloadPlaylist, pk.url, [...pk.picked], pk.quality, pickedSubs, state.scheduleMode));
       } catch {
         pk.busy = false;
         return pk.paint();
@@ -72,7 +85,7 @@
       openBatch(batch);
     };
 
-    panel.replaceChildren(head, el("div", "pick-group", "Quality for every video"), grid, bar, list, actions);
+    panel.replaceChildren(head, el("div", "pick-group", "Quality for every video"), grid, ...(subs ? [subs] : []), bar, list, actions);
     panel.hidden = false;
     grid.querySelector('[aria-pressed="true"]')?.focus();
   };

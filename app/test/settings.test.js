@@ -163,3 +163,20 @@ test("a settings file that is not an object counts as a first start", (t) => {
     assert.deepEqual(new Settings(dir).get(), defaults, text);
   }
 });
+
+test("lastQuality defaults to 1080p, survives restart, and ignores invalid values", (t) => {
+  const dir = tempDir(t);
+  const s = new Settings(dir);
+  assert.equal(s.get().lastQuality, "v1080");
+  for (const q of ["v720", "v2160", "mp3", "m4a"]) {
+    s.set({ lastQuality: q });
+    assert.equal(new Settings(dir).get().lastQuality, q);
+  }
+  for (const bad of ["v999", "best", "", null, 7, { id: "v720" }]) {
+    assert.equal(s.set({ lastQuality: bad }).lastQuality, "m4a");
+  }
+  for (const bad of ["v999", "best", "", null, 7, { id: "v720" }]) {
+    fs.writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ lastQuality: bad }));
+    assert.equal(new Settings(dir).get().lastQuality, "v1080");
+  }
+});

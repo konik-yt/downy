@@ -5,6 +5,7 @@
 .pick-whole + .pick-trim { margin-left: 12px; }
 
 .pl-bar { display: flex; align-items: center; gap: 14px; margin: 14px 4px 8px; }
+.pl-grid + .subs { margin: 10px 0 0; }
 .pl-count { margin-left: auto; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
 
 .pl-list {
