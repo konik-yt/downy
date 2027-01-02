@@ -115,6 +115,16 @@ test("subtitle settings start as embedded and with no remembered languages", (t)
   assert.deepEqual(v.subtitleLangs, []);
 });
 
+test("embedMetadata defaults to true and persists as a boolean", (t) => {
+  const dir = tempDir(t);
+  const s = new Settings(dir);
+  assert.equal(s.get().embedMetadata, true);
+  assert.equal(s.set({ embedMetadata: 0 }).embedMetadata, false);
+  assert.equal(new Settings(dir).get().embedMetadata, false);
+  assert.equal(s.set({ embedMetadata: 1 }).embedMetadata, true);
+  assert.equal(new Settings(dir).get().embedMetadata, true);
+});
+
 test("set keeps only strings in a list, the newest 20, and ignores anything that is not a list", (t) => {
   const dir = tempDir(t);
   const s = new Settings(dir);
@@ -151,5 +161,22 @@ test("a settings file that is not an object counts as a first start", (t) => {
   for (const text of ['"abc"', '["x"]', "7", "null"]) {
     fs.writeFileSync(path.join(dir, "settings.json"), text);
     assert.deepEqual(new Settings(dir).get(), defaults, text);
+  }
+});
+
+test("lastQuality defaults to 1080p, survives restart, and ignores invalid values", (t) => {
+  const dir = tempDir(t);
+  const s = new Settings(dir);
+  assert.equal(s.get().lastQuality, "v1080");
+  for (const q of ["v720", "v2160", "mp3", "m4a"]) {
+    s.set({ lastQuality: q });
+    assert.equal(new Settings(dir).get().lastQuality, q);
+  }
+  for (const bad of ["v999", "best", "", null, 7, { id: "v720" }]) {
+    assert.equal(s.set({ lastQuality: bad }).lastQuality, "m4a");
+  }
+  for (const bad of ["v999", "best", "", null, 7, { id: "v720" }]) {
+    fs.writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ lastQuality: bad }));
+    assert.equal(new Settings(dir).get().lastQuality, "v1080");
   }
 });

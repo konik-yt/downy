@@ -105,23 +105,35 @@ function publicTracks(list) {
 }
 
 // The ids to tick for the languages remembered from earlier downloads. A human-made track wins over a generated one.
+// Exact matches win over fallbacks. A base code also matches legacy synonyms (he/iw, id/in, yi/ji) and regional tracks (en -> en-US).
 function preselect(list, langs) {
   if (!langs?.length || !list.length) return [];
   const manualByLang = new Map();
   const autoByLang = new Map();
+  const manualByTag = new Map();
+  const autoByTag = new Map();
   for (let i = 0; i < list.length; i++) {
     const t = list[i];
+    const tag = langTag(t.lang, "mp4");
     if (!t.auto) {
       if (!manualByLang.has(t.lang)) manualByLang.set(t.lang, t.id);
-    } else if (!autoByLang.has(t.lang)) {
-      autoByLang.set(t.lang, t.id);
+      if (tag !== "und" && !manualByTag.has(tag)) manualByTag.set(tag, t.id);
+    } else {
+      if (!autoByLang.has(t.lang)) autoByLang.set(t.lang, t.id);
+      if (tag !== "und" && !autoByTag.has(tag)) autoByTag.set(tag, t.id);
     }
   }
   const seen = new Set();
   const ids = [];
   for (let i = 0; i < langs.length; i++) {
     const lang = langs[i];
-    const id = manualByLang.get(lang) || autoByLang.get(lang);
+    const base = typeof lang === "string" && !/[-_]/.test(lang);
+    const tag = base ? langTag(lang, "mp4") : "und";
+    const id = manualByLang.get(lang)
+      || (tag !== "und" && manualByTag.get(tag))
+      || autoByLang.get(lang)
+      || (tag !== "und" && autoByTag.get(tag))
+      || null;
     if (id && !seen.has(id)) {
       seen.add(id);
       ids.push(id);
@@ -130,8 +142,17 @@ function preselect(list, langs) {
   return ids;
 }
 
+function matchesLang(trackLang, requested) {
+  if (trackLang === requested) return true;
+  if (typeof requested !== "string" || /[-_]/.test(requested)) return false;
+  const tag = langTag(requested, "mp4");
+  return tag !== "und" && langTag(trackLang, "mp4") === tag;
+}
+
 // The remembered languages after a download. A language this video does not offer stays,
-// so choosing German once still holds on the next video that has it.
+// so choosing German once still holds on the next video that has it. Base codes follow the
+// same synonym and regional fallback rules as preselect(), so unticking removes them and
+// keeping a fallback track does not store a duplicate code.
 function remember(prev, list, pickedIds) {
   const pickedSet = new Set(pickedIds);
   const offered = new Set();
@@ -142,13 +163,83 @@ function remember(prev, list, pickedIds) {
     if (pickedSet.has(t.id)) picked.push(t.lang);
   }
   const out = new Set();
-  for (const l of prev || []) if (!offered.has(l)) out.add(l);
-  for (const l of picked) out.add(l);
+  const renewed = [];
+  const covered = new Set();
+  for (const l of prev || []) {
+    const hasExact = offered.has(l);
+    let anyOffered = hasExact;
+    if (!anyOffered) {
+      for (const lang of offered) {
+        if (matchesLang(lang, l)) {
+          anyOffered = true;
+          break;
+        }
+      }
+    }
+    if (!anyOffered) {
+      out.add(l);
+    } else if (!hasExact) {
+      let matched = false;
+      for (const lang of picked) {
+        if (matchesLang(lang, l)) {
+          matched = true;
+          covered.add(lang);
+        }
+      }
+      if (matched) renewed.push(l);
+    }
+  }
+  for (const lang of renewed) out.add(lang);
+  for (const lang of picked) if (!covered.has(lang)) out.add(lang);
   return [...out];
 }
 
 // What a track is called in a player's menu and in a message.
 const label = (t) => t.name + (t.auto ? " (auto-generated)" : "");
+
+const LEGACY_LANGS = new Set(["iw", "in", "ji"]);
+const LEGACY_CANON = { iw: "he", in: "id", ji: "yi" };
+const LANG_NAMES = new Intl.DisplayNames(["en"], { type: "language" });
+
+function languageName(code) {
+  try {
+    return LANG_NAMES.of(String(code).replace(/_/g, "-")) || code;
+  } catch {
+    return code;
+  }
+}
+
+// Trims codes, maps legacy YouTube synonyms (iw/in/ji) to their modern codes, and removes duplicates.
+function normalizeLangs(langs) {
+  const out = new Set();
+  for (const raw of langs || []) {
+    if (typeof raw !== "string") continue;
+    const code = raw.trim();
+    if (code) out.add(LEGACY_CANON[code] || code);
+  }
+  return [...out];
+}
+
+// The languages the playlist picker offers, sorted by name, plus any remembered codes outside the base list.
+function languageOptions(extra = []) {
+  const remembered = new Set(normalizeLangs(extra));
+  const out = [];
+  const seenNames = new Set();
+  const add = (code, keep) => {
+    const name = languageName(code);
+    // Electron ships a smaller ICU table that returns the raw code for some rare languages,
+    // and maps aliases such as "tw" and "ak" to the same name.
+    if (!keep && (name === code || seenNames.has(name))) return;
+    if (seenNames.has(name)) return;
+    seenNames.add(name);
+    out.push({ id: code, lang: code, name, auto: false });
+  };
+  for (const code of remembered) add(code, true);
+  for (const code of TERMINOLOGY.keys()) {
+    if (!LEGACY_LANGS.has(code) && !remembered.has(code)) add(code, false);
+  }
+  return out.sort(byName);
+}
 
 // ffmpeg arguments for subtitles that are already .srt files: subs is [{ file, lang, name, auto }].
 // The inputs go after the video's own inputs, which number firstIndex. The outputs go after
@@ -174,4 +265,4 @@ function convertArgs(src, out, clip) {
   return ["-i", src, ...(clip ? ["-ss", String(clip.start), "-t", String(clip.end - clip.start)] : []), out];
 }
 
-module.exports = { tracks, publicTracks, preselect, remember, langTag, label, muxArgs, convertArgs };
+module.exports = { tracks, publicTracks, preselect, remember, normalizeLangs, languageOptions, langTag, label, muxArgs, convertArgs };

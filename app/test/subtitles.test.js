@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { tracks, publicTracks, preselect, remember, langTag, muxArgs, convertArgs } = require("../src/main/subtitles");
+const { tracks, publicTracks, preselect, remember, langTag, muxArgs, convertArgs, normalizeLangs, languageOptions } = require("../src/main/subtitles");
 
 // The shape yt-dlp gives for YouTube: every format of a language listed under one key.
 const T = "https://www.youtube.com/api/timedtext?v=abc&expire=9999999999&lang=";
@@ -195,4 +195,75 @@ test("muxArgs for no subtitles adds nothing, so a video merges as before", () =>
 test("convertArgs turns a fetched file into an SRT and cuts a clip on the output side", () => {
   assert.deepEqual(convertArgs("in.vtt", "out.srt"), ["-i", "in.vtt", "out.srt"]);
   assert.deepEqual(convertArgs("in.vtt", "out.srt", { start: 2.5, end: 4.5 }), ["-i", "in.vtt", "-ss", "2.5", "-t", "2", "out.srt"]);
+});
+
+test("languageOptions lists languages by name, skips legacy duplicates, and keeps extra remembered codes", () => {
+  const list = languageOptions(["pt-BR", " iw ", "in", "ji", "tw", " en ", "not valid code"]);
+  assert.ok(list.length > 100);
+  const en = list.find((l) => l.id === "en");
+  assert.deepEqual(en, { id: "en", lang: "en", name: "English", auto: false });
+  assert.ok(list.some((l) => l.id === "pt-BR" && l.name === "Brazilian Portuguese"));
+  assert.ok(list.some((l) => l.id === "he" && l.name === "Hebrew"));
+  assert.ok(list.some((l) => l.id === "not valid code"));
+  for (const l of list) if (l.id !== "not valid code") assert.notEqual(l.name, l.id, l.id);
+  const names = list.map((l) => l.name);
+  assert.equal(new Set(names).size, names.length, "no duplicate display names");
+  for (const legacy of ["iw", "in", "ji"]) assert.equal(list.some((l) => l.id === legacy), false, legacy);
+  assert.deepEqual(names, [...names].sort((a, b) => a.localeCompare(b, "en")));
+  assert.deepEqual(normalizeLangs([" iw ", "he", " in", "ji", " ", 7, "pt-BR"]), ["he", "id", "yi", "pt-BR"]);
+});
+
+test("preselect matches legacy synonyms and regional tracks for base codes, preferring exact and manual", () => {
+  const list = tracks({
+    subtitles: {
+      iw: files("Hebrew"),
+      "en-US": files("English (United States)"),
+      "zh-Hans": files("Chinese (Simplified)"),
+      "pt-BR": files("Portuguese (Brazil)"),
+    },
+    automatic_captions: {
+      "en-orig": files("English (Original)"),
+    },
+  });
+  assert.deepEqual(preselect(list, ["he"]), ["iw"]);
+  assert.deepEqual(preselect(list, ["en"]), ["en-US"], "manual en-US beats auto en");
+  assert.deepEqual(preselect(list, ["zh"]), ["zh-Hans"]);
+  assert.deepEqual(preselect(list, ["pt"]), ["pt-BR"]);
+  assert.deepEqual(preselect(list, ["en-GB"]), [], "a specific region does not match another region");
+
+  const withExact = tracks({
+    subtitles: {
+      en: files("English"),
+      "en-US": files("English (United States)"),
+    },
+  });
+  assert.deepEqual(preselect(withExact, ["en"]), ["en"], "exact match beats regional fallback");
+
+  const autoLegacy = tracks({ automatic_captions: { "iw-orig": files("Hebrew (Original)") } });
+  assert.deepEqual(preselect(autoLegacy, ["he"]), ["auto:iw"]);
+});
+
+test("remember matches preselect fallback rules for base codes without duplicates", () => {
+  const list = tracks({
+    subtitles: {
+      iw: files("Hebrew"),
+      "en-US": files("English (United States)"),
+    },
+  });
+  // Unticking an auto-ticked fallback track drops the base code.
+  assert.deepEqual(remember(["en", "ja"], list, []), ["ja"]);
+  assert.deepEqual(remember(["he", "ja"], list, []), ["ja"]);
+  // Keeping an auto-ticked fallback track keeps the base code without duplicating the regional/legacy code.
+  assert.deepEqual(remember(["en", "ja"], list, ["en-US"]), ["ja", "en"]);
+  assert.deepEqual(remember(["he", "ja"], list, ["iw"]), ["ja", "he"]);
+  // When an exact track is also offered and the user switches to a regional track, the regional code wins.
+  const both = tracks({
+    subtitles: {
+      en: files("English"),
+      "en-US": files("English (United States)"),
+    },
+  });
+  assert.deepEqual(remember(["en"], both, ["en-US"]), ["en-US"]);
+  // A specific regional code is kept when only a different region is offered.
+  assert.deepEqual(remember(["en-GB"], list, []), ["en-GB"]);
 });

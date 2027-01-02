@@ -2,6 +2,7 @@ const fs = require("fs");
 const path = require("path");
 const os = require("os");
 const { EventEmitter } = require("events");
+const { QUALITIES } = require("./formats");
 const { parseRules, savedRules } = require("./rules");
 
 const DEFAULTS = {
@@ -16,6 +17,8 @@ const DEFAULTS = {
   folderRules: [], // folders for files by type, extension or website, see rules.js
   subtitleFiles: false, // save subtitles as .srt files beside the video instead of embedding them
   subtitleLangs: [], // languages picked for earlier videos, ticked again on the next one
+  embedMetadata: true, // add cover art and artist to audio, and chapters to videos
+  lastQuality: "v1080", // quality picked last in the playlist and paste pickers
   showOnStart: true, // bring the window up when the extension starts a download
   closeToTray: true,
   openAtLogin: false,
@@ -29,7 +32,7 @@ const DEFAULTS = {
 
 const LIMITS = { connections: [1, 32], maxActive: [1, 10], speedLimit: [1024, 1024 ** 4] };
 const LIST_MAX = 20; // entries kept in a list setting
-const CHOICES = { theme: ["original", "ice", "rose"], limitUnit: ["KB", "MB"] };
+const CHOICES = { theme: ["original", "ice", "rose"], limitUnit: ["KB", "MB"], lastQuality: QUALITIES.map((q) => q.id) };
 
 // Copies the usable values of raw over base. The rest of base stays.
 // strict throws when folderRules holds a rule that can't work, so set() leaves settings untouched.
