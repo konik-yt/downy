@@ -725,6 +725,12 @@ body:has(.main:not([data-view="idle"])) .sky::after { opacity: 1; }
 .check-values dd { margin: 0 0 8px; color: var(--text); font: 12px ui-monospace, "Cascadia Mono", Consolas, monospace; word-break: break-all; user-select: text; }
 .check-values dd:last-child { margin-bottom: 0; }
 
+.rules-help { margin: 0 0 10px 2px; }
+#rulesCard { margin-bottom: 10px; }
+.rule-acts { display: flex; align-items: center; gap: 6px; }
+.rule-dir { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 16px; }
+.rule-error { margin: 0; color: var(--rose-hi); font-size: 13px; }
+
 .set-input {
   height: 32px; padding: 0 10px; border-radius: 9px; border: 1px solid var(--line);
   background: var(--inset-glass); color: var(--text-soft); font-size: 13px; font-variant-numeric: tabular-nums;

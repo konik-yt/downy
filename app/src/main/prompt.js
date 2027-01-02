@@ -220,15 +220,22 @@ class Prompts {
 
   // What the window shows. A window with one download and no batch is the plain form.
   view(box) {
-    const files = box.entries.every((e) => e.kind === "file");
+    const dirs = new Map();
+    for (const e of box.entries) {
+      if (e.kind !== "file") continue;
+      const d = e.view.targets.file.dir;
+      const k = process.platform === "win32" ? d.toLowerCase() : d;
+      if (!dirs.has(k)) dirs.set(k, d);
+    }
     return {
       collecting: box.collecting,
       maxActive: this.settings.get().maxActive,
       theme: this.settings.get().theme,
       // The download folder, so the window can name folders inside it the short way, like YouTube/1080p.
       root: this.settings.get().downloadDir,
-      // Files all go to Downloads, so the window can name the folder. With videos it can't.
-      dir: files ? box.entries[0]?.view.targets.file.dir || "" : "",
+      // The folder the files go to, or "" with sortedDirs when folder rules send them to different ones.
+      dir: dirs.size === 1 ? dirs.values().next().value : "",
+      sortedDirs: dirs.size > 1,
       entries: box.entries.map((e) => ({ id: e.id, ...e.view })),
     };
   }
