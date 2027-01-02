@@ -25,7 +25,8 @@
     }
     // Links Downy already has start unticked and say so on their row.
     const have = new Set(res.data.have || []);
-    state.picker = { paste: res.data, have, picked: new Set(res.data.entries.map((e) => e.id).filter((id) => !have.has(id))), quality: "v1080" };
+    const quality = res.data.qualities.some((q) => q.id === res.data.quality) ? res.data.quality : "v1080";
+    state.picker = { paste: res.data, have, picked: new Set(res.data.entries.map((e) => e.id).filter((id) => !have.has(id))), quality };
     $("url").value = "";
     renderPicker();
     defaultHint();
