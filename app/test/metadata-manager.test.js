@@ -525,8 +525,12 @@ test("sweepParts protects cover, chapters and subtitle temp files for unfinished
   };
 
   // Unfinished jobs across active/waiting/paused/error states keep their temp files.
+  const dlDir = path.join(root, "dl");
+  fs.mkdirSync(dlDir, { recursive: true });
+  const tagTmp = path.join(dlDir, ".run2.tagtmp.mp3");
+  fs.writeFileSync(tagTmp, "remux");
   m.jobs.set("run1", { id: "run1", status: "merging", mode: "segmented", kind: "video", streams: [] });
-  m.jobs.set("run2", { id: "run2", status: "downloading", mode: "ytdlp", kind: "mp3", title: "Track", streams: [] });
+  m.jobs.set("run2", { id: "run2", status: "downloading", mode: "ytdlp", kind: "mp3", title: "Track", filepath: path.join(dlDir, "Track.mp3"), streams: [] });
   m.jobs.set("err1", { id: "err1", status: "error", mode: "segmented", kind: "video", streams: [] });
   const keep = [
     put("run1.cover.jpg"),
@@ -556,11 +560,6 @@ test("sweepParts protects cover, chapters and subtitle temp files for unfinished
   ];
 
   // tagYtdlp temp file written beside the download is outside partsDir and untouched.
-  const dlDir = path.join(root, "dl");
-  fs.mkdirSync(dlDir, { recursive: true });
-  const tagTmp = path.join(dlDir, ".run2.tagtmp.mp3");
-  fs.writeFileSync(tagTmp, "remux");
-
   m.sweepParts();
 
   for (const f of keep) assert.equal(fs.existsSync(f), true, `expected kept: ${path.basename(f)}`);
@@ -568,16 +567,18 @@ test("sweepParts protects cover, chapters and subtitle temp files for unfinished
   assert.equal(fs.existsSync(tagTmp), true, "tagtmp beside download is untouched");
 });
 
-test("sweepParts during ffmpeg keeps cover and chapters intact for a real segmented download", { skip: !HAS_FFMPEG && "ffmpeg/ffprobe not found" }, async (t) => {
+test("sweepParts during ffmpeg keeps cover, chapters and subtitles intact for a real segmented download", { skip: !HAS_FFMPEG && "ffmpeg/ffprobe not found" }, async (t) => {
   const srv = await fileServer(t, {
     "/v.mp4": { body: media.video },
     "/a.m4a": { body: media.audio },
     "/cover.jpg": { body: media.jpg },
+    "/en.srt": { body: Buffer.from("1\n00:00:00,500 --> 00:00:02,000\nHello\n") },
   });
   const { m, settings } = setup(t, () => baseInfo(srv.base, {
     thumbnail: `${srv.base}/cover.jpg`,
     artist: "Sweep Artist",
     chapters: CHAPTERS,
+    subtitles: { en: [{ ext: "srt", name: "English", url: `${srv.base}/en.srt` }] },
   }));
   // Mirror main.js wiring where every settings change calls sweepParts().
   settings.on("change", () => m.sweepParts());
@@ -596,9 +597,11 @@ test("sweepParts during ffmpeg keeps cover and chapters intact for a real segmen
   assert.equal(mp3Info.format.tags.artist, "Sweep Artist");
 
   const f2 = once(m, "finished");
-  await m.add("http://video.test/video-sweep", "v720");
+  await m.add("http://video.test/video-sweep", "v720", {}, null, ["en"]);
   const [mp4] = await f2;
-  assert.equal(probe(mp4.filepath).chapters.length, 3);
+  const mp4Info = probe(mp4.filepath);
+  assert.equal(mp4Info.chapters.length, 3);
+  assert.ok(mp4Info.streams.some((s) => s.codec_type === "subtitle"));
   assert.deepEqual(fs.readdirSync(m.partsDir()), []);
 });
 
